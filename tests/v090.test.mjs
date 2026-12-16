@@ -1,0 +1,300 @@
+// Pruebas de la 0.9.0: esquema (ruta y claves), precios de familias retiradas, contexto de Claude y modo sugerido,
+// --worktree con su parche, y la limpieza (--limpiar, --mantenimiento). Contra el agy falso; nada real del usuario.
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fechasProximas, modoSugerido, rutaEsquema } from '../skills/delegar-antigravity/scripts/agy.mjs';
+
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const script = join(repo, 'skills', 'delegar-antigravity', 'scripts', 'agy.mjs');
+const falso = join(repo, 'tests', 'fake-agy.mjs');
+
+const temporales = [];
+after(() => {
+  for (const t of temporales) rmSync(t, { recursive: true, force: true, maxRetries: 3 });
+});
+
+const nueva = (prefijo) => {
+  const d = realpathSync.native(mkdtempSync(join(tmpdir(), prefijo)));
+  temporales.push(d);
+  return d;
+};
+const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
+
+// Un proyecto con git (con .env y CLAUDE.md ignorados), las carpetas propias del script y un entorno aislado.
+function preparar({ conGit = true } = {}) {
+  const base = nueva('agy090-');
+  const proyecto = join(base, 'proyecto');
+  const carpetas = join(base, 'carpetas');
+  const carpeta = join(carpetas, '20261216-1200-tarea');
+  mkdirSync(join(proyecto, 'src'), { recursive: true });
+  mkdirSync(carpeta, { recursive: true });
+  writeFileSync(join(proyecto, 'src', 'calculo.js'), 'module.exports = {};\n');
+  if (conGit) {
+    writeFileSync(join(proyecto, '.gitignore'), 'CLAUDE.md\n.env\n');
+    writeFileSync(join(proyecto, 'CLAUDE.md'), 'Notas personales.\n');
+    git(proyecto, 'init', '-q');
+    git(proyecto, 'add', '.');
+    git(proyecto, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
+    writeFileSync(join(proyecto, '.env'), 'CLAVE=inventada\n');
+  }
+  const encargo = join(carpeta, 'encargo.md');
+  writeFileSync(encargo, 'Encargo de prueba.\n');
+  const env = {
+    AGY_BIN: falso,
+    FAKE_AGY_ESCENARIO: 'exito',
+    FAKE_AGY_REGISTRO: join(base, 'registro.jsonl'),
+    DELEGAR_AGY_CACHE: join(base, 'cache'),
+    DELEGAR_AGY_INCIDENCIAS: join(base, 'incidencias.jsonl'),
+    DELEGAR_AGY_HOME: join(base, 'agy-home'),
+    DELEGAR_AGY_HUB_DIR: join(base, 'hub'),
+    DELEGAR_AGY_DATOS: join(base, 'datos'),
+    DELEGAR_AGY_CARPETAS: carpetas,
+    DELEGAR_USO_CLAUDE: join(base, 'uso-claude.json'),
+    DELEGAR_CLAUDE_PROYECTOS: join(base, 'claude-projects'),
+    DELEGAR_AGY_ESPERA: '0',
+    DELEGAR_AGY_HOY: '2026-12-16',
+  };
+  return { base, proyecto, carpetas, carpeta, encargo, env };
+}
+
+function correr(p, args, env = {}) {
+  const r = spawnSync(process.execPath, [script, ...args, '--formato', 'json'], {
+    encoding: 'utf8',
+    timeout: 60000,
+    cwd: p.base,
+    env: { ...process.env, ...p.env, ...env },
+  });
+  let resumen;
+  try {
+    resumen = JSON.parse(r.stdout);
+  } catch {
+    assert.fail(`la salida no es JSON:\n${r.stdout}\n${r.stderr}`);
+  }
+  const llamadas = existsSync(p.env.FAKE_AGY_REGISTRO)
+    ? readFileSync(p.env.FAKE_AGY_REGISTRO, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.args[0] !== 'models')
+    : [];
+  return { codigo: r.status, resumen, llamadas };
+}
+const delegar = (p, extra = [], env = {}) => correr(p, ['--encargo', p.encargo, '--cwd', p.proyecto, ...extra], env);
+const arg = (args, flag) => args[args.indexOf(flag) + 1];
+
+// --- A1 y A2: --esquema ---
+
+test('esquema: uno relativo se busca primero en la carpeta del encargo, también en una llamada suelta', () => {
+  const p = preparar();
+  writeFileSync(join(p.carpeta, 'esquema.json'), '{"type":"object"}');
+  assert.equal(rutaEsquema('esquema.json', p.carpeta), join(p.carpeta, 'esquema.json'));
+  assert.equal(rutaEsquema(join(p.base, 'x.json'), p.carpeta), join(p.base, 'x.json'));
+  const { llamadas } = delegar(p, ['--esquema', 'esquema.json'], { FAKE_AGY_ESCENARIO: 'json_en_texto' });
+  assert.equal(arg(llamadas[0].args, '--json-schema'), join(p.carpeta, 'esquema.json'));
+});
+
+test('esquema: si no existe, error claro antes de lanzar agy', () => {
+  const p = preparar();
+  const { resumen, llamadas, codigo } = delegar(p, ['--esquema', 'no-esta.json']);
+  assert.equal(resumen.estado, 'error');
+  assert.match(resumen.detalle, /no existe el esquema/);
+  assert.equal(codigo, 1);
+  assert.equal(llamadas.length, 0);
+});
+
+test('esquema: si al JSON le faltan las claves required, es incompleto y dice cuáles', () => {
+  const p = preparar();
+  writeFileSync(join(p.carpeta, 'esquema.json'), JSON.stringify({ type: 'object', required: ['textos', 'hallazgos'] }));
+  const { resumen } = delegar(p, ['--esquema', 'esquema.json'], { FAKE_AGY_ESCENARIO: 'json_en_texto' });
+  assert.equal(resumen.estado, 'incompleto');
+  assert.match(resumen.detalle, /textos/);
+  assert.doesNotMatch(resumen.detalle, /hallazgos,|, hallazgos/);
+  assert.match(resumen.detalle, /--modo edicion/);
+  writeFileSync(join(p.carpeta, 'esquema.json'), JSON.stringify({ type: 'object', required: ['hallazgos'] }));
+  assert.equal(delegar(p, ['--esquema', 'esquema.json'], { FAKE_AGY_ESCENARIO: 'json_en_texto' }).resumen.estado, 'ok');
+});
+
+// --- A3: una familia ya retirada no anuncia cambios de precio ---
+
+test('precios: Flash se retiró el 30/11 y ya no anuncia su cambio de precio del 01/01', () => {
+  assert.equal(fechasProximas(30, '2026-12-16').some((f) => /flash/.test(f)), false);
+  assert.match(fechasProximas(40, '2026-11-24').join('\n'), /flash pasa/);
+});
+
+// --- C: contexto de Claude y modo sugerido ---
+
+test('modo sugerido: control, equilibrio o ahorro según el margen de Claude y de Gemini', () => {
+  assert.equal(modoSugerido({ contexto: 30 }), 'control');
+  assert.equal(modoSugerido({ contexto: 60 }), 'equilibrio');
+  assert.equal(modoSugerido({ contexto: 80 }), 'ahorro');
+  assert.equal(modoSugerido({ contexto: 30, claude5h: 85 }), 'ahorro');
+  // Sin margen en Gemini, delegar más no sirve: Claude vuelve a tomar el control.
+  assert.equal(modoSugerido({ contexto: 80, gemini5h: 85 }), 'control');
+  assert.equal(modoSugerido({}), 'control');
+});
+
+test('cuota: lee el contexto de Claude de la transcripción más reciente del proyecto y sugiere un modo', () => {
+  const p = preparar();
+  const dir = join(p.env.DELEGAR_CLAUDE_PROYECTOS, p.proyecto.replace(/[^A-Za-z0-9]/g, '-'));
+  mkdirSync(dir, { recursive: true });
+  const linea = (o) => JSON.stringify(o) + '\n';
+  writeFileSync(join(dir, 'vieja.jsonl'), linea({ type: 'assistant', message: { usage: { input_tokens: 1, cache_read_input_tokens: 190000 } } }));
+  utimesSync(join(dir, 'vieja.jsonl'), new Date(Date.now() - 3600e3), new Date(Date.now() - 3600e3));
+  writeFileSync(
+    join(dir, 'actual.jsonl'),
+    linea({ type: 'assistant', message: { usage: { input_tokens: 5, cache_read_input_tokens: 1000 } } }) +
+      linea({ type: 'assistant', message: { usage: { input_tokens: 10, cache_creation_input_tokens: 20000, cache_read_input_tokens: 99990, output_tokens: 5 } } }) +
+      linea({ type: 'user', message: { content: 'hola' } }),
+  );
+  const { resumen } = correr(p, ['--cuota', '--cwd', p.proyecto]);
+  const texto = resumen.lineas.join('\n');
+  assert.match(texto, /Claude Code \(esta sesión\): contexto 120 mil tokens \(60 %/);
+  assert.equal(resumen.modo, 'equilibrio');
+  assert.match(texto, /modo sugerido: equilibrio/);
+  // Sin transcripción, no inventa un contexto.
+  const q = preparar();
+  const sin = correr(q, ['--cuota', '--cwd', q.proyecto]).resumen;
+  assert.doesNotMatch(sin.lineas.join('\n'), /esta sesión/);
+});
+
+// --- B: --worktree ---
+
+test('worktree: agy edita en una copia aislada, el resumen trae cambios.patch y el proyecto no cambia', () => {
+  const p = preparar();
+  const { resumen, llamadas } = delegar(p, ['--modo', 'edicion', '--worktree'], { FAKE_AGY_ESCENARIO: 'edita' });
+  assert.equal(resumen.estado, 'ok');
+  const wt = join(p.carpeta, 'repo');
+  assert.equal(resumen.worktree, wt);
+  assert.equal(realpathSync.native(llamadas[0].cwd), realpathSync.native(wt));
+  assert.equal(existsSync(join(p.proyecto, 'nuevo.txt')), false);
+  assert.equal(resumen.parche, join(p.carpeta, 'cambios.patch'));
+  const parche = readFileSync(resumen.parche, 'utf8');
+  assert.match(parche, /nuevo\.txt/);
+  assert.match(resumen.parche_resumen, /1 archivo/);
+  // El .env ignorado del proyecto no está en el worktree: no bloquea con «secretos».
+  assert.equal(existsSync(join(wt, '.env')), false);
+  assert.equal(git(p.proyecto, 'apply', '--check', resumen.parche).status, 0);
+});
+
+test('worktree: necesita --modo edicion y un proyecto con git', () => {
+  const p = preparar();
+  const lectura = delegar(p, ['--worktree']);
+  assert.equal(lectura.resumen.estado, 'error');
+  assert.match(lectura.resumen.detalle, /--modo edicion/);
+  assert.equal(lectura.llamadas.length, 0);
+  const q = preparar({ conGit: false });
+  const sinGit = delegar(q, ['--modo', 'edicion', '--worktree']);
+  assert.equal(sinGit.resumen.estado, 'error');
+  assert.match(sinGit.resumen.detalle, /git/);
+});
+
+test('worktree: avisa si el proyecto tiene cambios sin confirmar y lo reutiliza al continuar la conversación', () => {
+  const p = preparar();
+  writeFileSync(join(p.proyecto, 'src', 'calculo.js'), 'module.exports = { cambiado: true };\n');
+  const primero = delegar(p, ['--modo', 'edicion', '--worktree'], { FAKE_AGY_ESCENARIO: 'edita' });
+  assert.ok(primero.resumen.avisos.some((a) => /sin confirmar/.test(a) && /HEAD/.test(a)));
+  const segundo = delegar(p, ['--modo', 'edicion', '--worktree', '--conversacion', '297fcc3e-19ea-4601-a61a-67a132cb03c1'], { FAKE_AGY_ESCENARIO: 'exito' });
+  assert.equal(segundo.resumen.estado, 'ok');
+  // El parche sigue trayendo lo del primer turno: es el diff del worktree contra HEAD.
+  assert.match(readFileSync(segundo.resumen.parche, 'utf8'), /nuevo\.txt/);
+});
+
+test('worktree: --limpiar <carpeta> quita el worktree y deja el parche', () => {
+  const p = preparar();
+  delegar(p, ['--modo', 'edicion', '--worktree'], { FAKE_AGY_ESCENARIO: 'edita' });
+  const { resumen } = correr(p, ['--limpiar', p.carpeta]);
+  assert.equal(resumen.estado, 'limpio');
+  assert.equal(existsSync(join(p.carpeta, 'repo')), false);
+  assert.equal(existsSync(join(p.carpeta, 'cambios.patch')), true);
+  assert.doesNotMatch(git(p.proyecto, 'worktree', 'list').stdout, /20261216-1200-tarea/);
+});
+
+test('worktree: en un lote con --cwd común, cada encargo tiene su worktree y su parche', () => {
+  const p = preparar();
+  const lote = join(p.base, 'lote');
+  for (const n of ['a', 'b']) {
+    mkdirSync(join(lote, n), { recursive: true });
+    writeFileSync(join(lote, n, 'encargo.md'), `Encargo ${n}.\n`);
+  }
+  const { resumen } = correr(p, ['--lote', lote, '--cwd', p.proyecto, '--modo', 'edicion', '--worktree'], { FAKE_AGY_ESCENARIO: 'edita' });
+  assert.equal(resumen.estado, 'ok');
+  for (const n of ['a', 'b']) {
+    assert.match(readFileSync(join(lote, n, 'cambios.patch'), 'utf8'), /nuevo\.txt/);
+  }
+  assert.equal(existsSync(join(p.proyecto, 'nuevo.txt')), false);
+});
+
+// --- E: limpieza ---
+
+test('limpiar: --proyecto lista solo las carpetas de ese proyecto y borra solo con --si', () => {
+  const p = preparar();
+  delegar(p);
+  // progreso.json anota el proyecto de cada carpeta.
+  assert.equal(JSON.parse(readFileSync(join(p.carpeta, 'progreso.json'), 'utf8')).cwd, p.proyecto);
+  const ajena = join(p.carpetas, '20261210-0900-otra');
+  mkdirSync(ajena);
+  writeFileSync(join(ajena, 'progreso.json'), JSON.stringify({ cwd: join(p.base, 'otro-proyecto') }));
+  const sinDato = join(p.carpetas, '20261201-0800-vieja');
+  mkdirSync(sinDato);
+  writeFileSync(join(p.carpetas, 'modelos.json'), '{}');
+  mkdirSync(join(p.carpetas, 'calibracion'));
+  const lista = correr(p, ['--limpiar', '--proyecto', p.proyecto]).resumen;
+  assert.equal(lista.estado, 'por_limpiar');
+  assert.deepEqual(lista.carpetas.map((c) => c.carpeta), [p.carpeta]);
+  assert.deepEqual(lista.sin_proyecto.map((c) => c.carpeta), [sinDato]);
+  assert.equal(existsSync(p.carpeta), true);
+  const hecho = correr(p, ['--limpiar', '--proyecto', p.proyecto, '--si']).resumen;
+  assert.equal(hecho.estado, 'limpio');
+  assert.equal(existsSync(p.carpeta), false);
+  for (const queda of [ajena, sinDato, join(p.carpetas, 'modelos.json'), join(p.carpetas, 'calibracion')]) assert.equal(existsSync(queda), true);
+});
+
+test('limpiar: --proyecto también quita los worktrees de esas carpetas del .git del proyecto', () => {
+  const p = preparar();
+  delegar(p, ['--modo', 'edicion', '--worktree'], { FAKE_AGY_ESCENARIO: 'edita' });
+  correr(p, ['--limpiar', '--proyecto', p.proyecto, '--si']);
+  assert.equal(existsSync(p.carpeta), false);
+  assert.doesNotMatch(git(p.proyecto, 'worktree', 'list').stdout, /20261216-1200-tarea/);
+});
+
+test('mantenimiento: lista lo de agy con más de 30 días y lo borra solo con --si', () => {
+  const p = preparar();
+  const home = p.env.DELEGAR_AGY_HOME;
+  const viejo = new Date(Date.now() - 40 * 864e5);
+  const crear = (ruta, texto, fecha) => {
+    mkdirSync(dirname(ruta), { recursive: true });
+    writeFileSync(ruta, texto);
+    if (fecha) utimesSync(ruta, fecha, fecha);
+  };
+  crear(join(home, 'brain', 'vieja', '.system_generated', 'logs', 'transcript.jsonl'), 'x', viejo);
+  utimesSync(join(home, 'brain', 'vieja'), viejo, viejo);
+  crear(join(home, 'brain', 'nueva', '.system_generated', 'logs', 'transcript.jsonl'), 'x');
+  crear(join(home, 'log', 'cli-20261101_0000.log'), 'x', viejo);
+  crear(join(home, 'log', 'cli-20261215_0000.log'), 'x');
+  crear(join(home, 'settings.json'), '{}', viejo);
+  crear(join(p.env.DELEGAR_AGY_HUB_DIR, 'hub_1.json'), JSON.stringify({ pid: 2147483000 }));
+  crear(join(p.env.DELEGAR_AGY_HUB_DIR, 'hub_2.json'), JSON.stringify({ pid: process.pid }));
+  const lista = correr(p, ['--mantenimiento']).resumen;
+  assert.equal(lista.estado, 'por_limpiar');
+  assert.match(lista.lineas.join('\n'), /brain: 1 conversaciones/);
+  assert.equal(existsSync(join(home, 'brain', 'vieja')), true);
+  const hecho = correr(p, ['--mantenimiento', '--si']).resumen;
+  assert.equal(hecho.estado, 'limpio');
+  assert.equal(existsSync(join(home, 'brain', 'vieja')), false);
+  assert.equal(existsSync(join(home, 'brain', 'nueva')), true);
+  assert.deepEqual(readdirSync(join(home, 'log')), ['cli-20261215_0000.log']);
+  assert.equal(existsSync(join(home, 'settings.json')), true);
+  assert.deepEqual(readdirSync(p.env.DELEGAR_AGY_HUB_DIR), ['hub_2.json']);
+});
+
+test('revisar: avisa de carpetas de encargo de más de 14 días y de worktrees huérfanos', () => {
+  const p = preparar();
+  delegar(p, ['--modo', 'edicion', '--worktree'], { FAKE_AGY_ESCENARIO: 'edita' });
+  const viejo = new Date(Date.now() - 20 * 864e5);
+  utimesSync(p.carpeta, viejo, viejo);
+  const { resumen } = correr(p, ['--revisar']);
+  const texto = resumen.lineas.join('\n');
+  assert.match(texto, /1 carpetas de encargo de más de 14 días/);
+  assert.match(texto, /worktrees sin limpiar: 1/);
+});
