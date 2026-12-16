@@ -227,7 +227,7 @@ test('worktree: en un lote con --cwd común, cada encargo tiene su worktree y su
 
 // --- E: limpieza ---
 
-test('limpiar: --proyecto lista solo las carpetas de ese proyecto y borra solo con --si', () => {
+test('limpiar: --limpiar-proyecto lista solo las carpetas de ese proyecto y borra solo con --si', () => {
   const p = preparar();
   delegar(p);
   // progreso.json anota el proyecto de cada carpeta.
@@ -239,21 +239,21 @@ test('limpiar: --proyecto lista solo las carpetas de ese proyecto y borra solo c
   mkdirSync(sinDato);
   writeFileSync(join(p.carpetas, 'modelos.json'), '{}');
   mkdirSync(join(p.carpetas, 'calibracion'));
-  const lista = correr(p, ['--limpiar', '--proyecto', p.proyecto]).resumen;
+  const lista = correr(p, ['--limpiar-proyecto', p.proyecto]).resumen;
   assert.equal(lista.estado, 'por_limpiar');
   assert.deepEqual(lista.carpetas.map((c) => c.carpeta), [p.carpeta]);
   assert.deepEqual(lista.sin_proyecto.map((c) => c.carpeta), [sinDato]);
   assert.equal(existsSync(p.carpeta), true);
-  const hecho = correr(p, ['--limpiar', '--proyecto', p.proyecto, '--si']).resumen;
+  const hecho = correr(p, ['--limpiar-proyecto', p.proyecto, '--si']).resumen;
   assert.equal(hecho.estado, 'limpio');
   assert.equal(existsSync(p.carpeta), false);
   for (const queda of [ajena, sinDato, join(p.carpetas, 'modelos.json'), join(p.carpetas, 'calibracion')]) assert.equal(existsSync(queda), true);
 });
 
-test('limpiar: --proyecto también quita los worktrees de esas carpetas del .git del proyecto', () => {
+test('limpiar: --limpiar-proyecto también quita los worktrees de esas carpetas del .git del proyecto', () => {
   const p = preparar();
   delegar(p, ['--modo', 'edicion', '--worktree'], { FAKE_AGY_ESCENARIO: 'edita' });
-  correr(p, ['--limpiar', '--proyecto', p.proyecto, '--si']);
+  correr(p, ['--limpiar-proyecto', p.proyecto, '--si']);
   assert.equal(existsSync(p.carpeta), false);
   assert.doesNotMatch(git(p.proyecto, 'worktree', 'list').stdout, /20261216-1200-tarea/);
 });

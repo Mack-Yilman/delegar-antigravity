@@ -788,7 +788,7 @@ const tamano = (archivo) => {
 };
 
 // Devuelve sondear(): true si se venció el plazo sin avance. plazoFijo 0 desactiva el corte, no la observación.
-export function crearVigilante({ encargo, conversacion, modelo, esfuerzo, plazoFijo, tope, carpeta, inicioTotal, ahora = Date.now }) {
+export function crearVigilante({ encargo, conversacion, modelo, esfuerzo, plazoFijo, tope, carpeta, inicioTotal, proyecto, ahora = Date.now }) {
   const desde = ahora();
   const inicial = plazoFijo ?? plazoInicial(modelo, esfuerzo);
   let id = conversacion;
@@ -807,6 +807,7 @@ export function crearVigilante({ encargo, conversacion, modelo, esfuerzo, plazoF
         JSON.stringify({
           estado: 'trabajando',
           pid: process.pid,
+          cwd: proyecto,
           modelo,
           conversacion: id,
           inicio: inicioTotal,
@@ -1136,7 +1137,7 @@ export function ejecutar(bin, args, { cwd, salida, errores, limiteMs, matar = ma
 const IGNORADAS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'build', '.next']);
 const TOPE_ARCHIVOS = 20000;
 // Lo que el script escribe junto al encargo: no son cambios de agy.
-const PROPIOS = ['agy-salida.json', 'agy-errores.txt', 'respuesta.md', 'respuesta-final.md', 'respuesta.json', 'historial.jsonl', 'resumen.json', 'lote-errores.txt', 'agy-permisos.json', 'progreso.json'];
+const PROPIOS = ['agy-salida.json', 'agy-errores.txt', 'respuesta.md', 'respuesta-final.md', 'respuesta.json', 'historial.jsonl', 'resumen.json', 'lote-errores.txt', 'agy-permisos.json', 'progreso.json', 'cambios.patch'];
 // Lo que escribe el orquestador para agy. Editarlo mientras agy trabaja (p. ej., reforzar el encargo de varias
 // tareas en paralelo) daba un falso edito_en_lectura.
 const ENTRADAS = ['encargo.md', 'correccion.md'];
@@ -1381,6 +1382,10 @@ function imprimir(resumen, formato) {
     const lista = resumen.archivos === null ? 'no se sabe (proyecto sin git y demasiado grande)' : resumen.archivos.join(', ') || 'ninguno';
     lineas.push(`archivos tocados: ${lista}${resumen.sin_git ? ' (sin git: incluye cambios de cualquier proceso)' : ''}`);
   }
+  if (resumen.parche) lineas.push(`parche: ${resumen.parche} · ${resumen.parche_resumen} (worktree: ${resumen.worktree}; aplícalo con git apply --3way y luego --limpiar <carpeta>)`);
+  if (resumen.carpetas) lineas.push(...resumen.carpetas.map((c) => `  ${c.carpeta} · ${c.tamano} · ${c.fecha}`));
+  if (resumen.sin_proyecto) lineas.push('sin proyecto anotado (no se borran):', ...resumen.sin_proyecto.map((c) => `  ${c.carpeta} · ${c.tamano} · ${c.fecha}`));
+  if (resumen.borradas) lineas.push(`borradas: ${resumen.borradas.length}`, ...resumen.borradas.map((c) => `  ${c}`));
   if (resumen.saltos_corregidos?.length) lineas.push(`saltos de línea corregidos (\\r\\r\\n → \\r\\n): ${resumen.saltos_corregidos.join(', ')}`);
   if (resumen.accesos) lineas.push(`accesos dados: ${resumen.accesos.join(', ')}`);
   if (resumen.comandos?.length) {
@@ -1700,6 +1705,257 @@ export function carpetaNueva(tema, base = process.env.DELEGAR_AGY_CARPETAS || jo
   }
 }
 
+// --- Worktree (modo implementador) y limpieza ---
+// Con --worktree, agy edita en una copia git de HEAD dentro de la carpeta del encargo: no toca el proyecto, no ve los
+// .env ni los archivos ignorados (no se copian) y varios encargos en paralelo no chocan. El orquestador recibe un
+// parche, lo revisa y lo aplica. Antes, cada proyecto armaba el worktree y apartaba los secretos a mano.
+const git = (cwd, args, opciones = {}) =>
+  spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024, ...opciones });
+const carpetaWorktree = (carpeta) => join(carpeta, 'repo');
+const raizCarpetas = () => process.env.DELEGAR_AGY_CARPETAS || join(tmpdir(), 'delegar-antigravity');
+// Carpetas de la raíz que no son encargos: la caché de modelos y la calibración de costos.
+const NO_ENCARGOS = new Set(['calibracion']);
+
+// Crea (o reutiliza, al continuar una conversación) el worktree. Devuelve { worktree, raiz, aviso } o { error }.
+export function prepararWorktree(cwd, carpeta) {
+  const raiz = git(cwd, ['rev-parse', '--show-toplevel']);
+  if (raiz.status !== 0) return { error: `--worktree necesita un proyecto con git, y ${cwd} no lo es. Haz git init y un commit, o delega sin --worktree.` };
+  const proyecto = rutaReal(raiz.stdout.trim());
+  const worktree = carpetaWorktree(carpeta);
+  if (!existsSync(join(worktree, '.git'))) {
+    const r = git(proyecto, ['worktree', 'add', '--detach', worktree, 'HEAD']);
+    if (r.status !== 0) return { error: `no se pudo crear el worktree: ${(r.stderr || r.stdout).trim().slice(0, 300)}` };
+  }
+  // Los cambios sin confirmar del usuario no están en HEAD: agy no los ve y el parche no los trae.
+  const sucio = git(proyecto, ['status', '--porcelain', '--untracked-files=no']).stdout.trim();
+  return {
+    worktree: rutaReal(worktree),
+    proyecto,
+    // Si --cwd era una subcarpeta del proyecto, agy trabaja en la misma subcarpeta del worktree.
+    cwd: join(rutaReal(worktree), relative(proyecto, cwd)),
+    aviso: sucio ? 'el proyecto tiene cambios sin confirmar: agy trabajó sobre HEAD, sin ellos; al aplicar el parche usa git apply --3way.' : undefined,
+  };
+}
+
+// Diff del worktree contra HEAD, con los archivos nuevos (add -N) y binarios. Lo aplica el orquestador.
+export function generarParche(worktree, carpeta) {
+  git(worktree, ['add', '-A', '-N']);
+  const diff = git(worktree, ['diff', 'HEAD', '--binary']);
+  const archivo = join(carpeta, 'cambios.patch');
+  writeFileSync(archivo, diff.stdout ?? '');
+  const corto = git(worktree, ['diff', 'HEAD', '--shortstat']).stdout.trim();
+  const n = (re) => Number(corto.match(re)?.[1] ?? 0);
+  const archivos = n(/(\d+) files? changed/);
+  return {
+    parche: archivo,
+    parche_resumen: archivos ? `${archivos} archivo${archivos === 1 ? '' : 's'}, +${n(/(\d+) insertion/)} −${n(/(\d+) deletion/)}` : 'sin cambios',
+  };
+}
+
+// Quita el worktree de una carpeta de encargo (y de sus subcarpetas, si es un lote) con git, para que no quede
+// registrado en el .git del proyecto. Si git no puede, borra la carpeta y poda. Devuelve cuántos quitó.
+export function quitarWorktrees(carpeta) {
+  const candidatos = [carpeta];
+  try {
+    for (const e of readdirSync(carpeta, { withFileTypes: true })) if (e.isDirectory() && e.name !== 'repo') candidatos.push(join(carpeta, e.name));
+  } catch {}
+  let quitados = 0;
+  for (const c of candidatos) {
+    const worktree = carpetaWorktree(c);
+    if (!existsSync(join(worktree, '.git'))) continue;
+    const comun = git(worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.trim();
+    const proyecto = comun ? dirname(comun) : null;
+    const r = proyecto ? git(proyecto, ['worktree', 'remove', '--force', worktree]) : { status: 1 };
+    // rmSync no sigue enlaces ni uniones (thoth, 25/11: un borrado que las sigue vació un node_modules real).
+    if (r.status !== 0) rmSync(worktree, { recursive: true, force: true, maxRetries: 3 });
+    if (proyecto) git(proyecto, ['worktree', 'prune']);
+    quitados++;
+  }
+  return quitados;
+}
+
+function tamanoDe(ruta) {
+  let total = 0;
+  try {
+    const s = statSync(ruta);
+    if (!s.isDirectory()) return s.size;
+  } catch {
+    return 0;
+  }
+  const pendientes = [ruta];
+  while (pendientes.length) {
+    const dir = pendientes.pop();
+    let entradas;
+    try {
+      entradas = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entradas) {
+      const r = join(dir, e.name);
+      if (e.isDirectory()) pendientes.push(r);
+      else if (e.isFile()) {
+        try {
+          total += statSync(r).size;
+        } catch {}
+      }
+    }
+  }
+  return total;
+}
+const mb = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
+
+// El proyecto de una carpeta de encargo, según su progreso.json (o el de sus subcarpetas, si es un lote).
+function proyectoDe(carpeta) {
+  const leer = (c) => {
+    try {
+      return JSON.parse(readFileSync(join(c, 'progreso.json'), 'utf8')).cwd;
+    } catch {
+      return undefined;
+    }
+  };
+  const propio = leer(carpeta);
+  if (propio) return propio;
+  try {
+    for (const e of readdirSync(carpeta, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue;
+      const hijo = leer(join(carpeta, e.name));
+      if (hijo) return hijo;
+    }
+  } catch {}
+  return undefined;
+}
+
+export function carpetasDeEncargo(base = raizCarpetas()) {
+  let entradas;
+  try {
+    entradas = readdirSync(base, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entradas
+    .filter((e) => e.isDirectory() && !NO_ENCARGOS.has(e.name))
+    .map((e) => {
+      const carpeta = join(base, e.name);
+      return { carpeta, proyecto: proyectoDe(carpeta), fecha: statSync(carpeta).mtimeMs };
+    });
+}
+
+const comparable = (r) => (process.platform === 'win32' ? r.toLowerCase() : r);
+const dentroDe = (ruta, base) => {
+  const r = relative(comparable(base), comparable(ruta));
+  return r === '' || (!r.startsWith('..') && !isAbsolute(r));
+};
+
+// --limpiar-proyecto: lista las carpetas de encargo de un proyecto y solo con --si las borra (decisión de Mack,
+// 2026-12-16: al cerrar, con confirmación). Nunca toca las de otros proyectos, las que no dicen de qué proyecto
+// son, modelos.json ni calibracion/.
+export function limpiarProyecto(proyecto, si) {
+  const ruta = rutaReal(proyecto);
+  const todas = carpetasDeEncargo();
+  const propias = todas.filter((c) => c.proyecto && dentroDe(rutaReal(c.proyecto), ruta));
+  const ficha = (c) => ({ carpeta: c.carpeta, tamano: mb(tamanoDe(c.carpeta)), fecha: fechaLocal(c.fecha) });
+  const sinProyecto = todas.filter((c) => !c.proyecto).map(ficha);
+  if (!si) {
+    return {
+      estado: propias.length ? 'por_limpiar' : 'limpio',
+      carpetas: propias.map(ficha),
+      sin_proyecto: sinProyecto.length ? sinProyecto : undefined,
+      detalle: propias.length
+        ? `${propias.length} carpetas de encargo de este proyecto. Muéstraselas al usuario y, si acepta, repite con --si para borrarlas (quita también sus worktrees).`
+        : 'ninguna carpeta de encargo de este proyecto.',
+    };
+  }
+  let worktrees = 0;
+  for (const c of propias) {
+    worktrees += quitarWorktrees(c.carpeta);
+    rmSync(c.carpeta, { recursive: true, force: true, maxRetries: 3 });
+  }
+  return { estado: 'limpio', borradas: propias.map((c) => c.carpeta), worktrees_quitados: worktrees || undefined, sin_proyecto: sinProyecto.length ? sinProyecto : undefined };
+}
+
+// --mantenimiento: lo que agy acumula sin límite (brain/ pesaba 419 MB con 897 conversaciones el 16/12). Solo lo de
+// más de 30 días y los hub_*.json de procesos cerrados; nunca settings.json, config/ ni plugins.
+const DIAS_MANTENIMIENTO = 30;
+export function mantenimiento(si, ahora = Date.now()) {
+  const limite = ahora - DIAS_MANTENIMIENTO * 864e5;
+  const fecha = (ruta) => {
+    try {
+      return statSync(ruta).mtimeMs;
+    } catch {
+      return 0;
+    }
+  };
+  const listar = (dir) => {
+    try {
+      return readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+  };
+  const brain = join(carpetaAgy(), 'brain');
+  const viejas = listar(brain)
+    .filter((e) => e.isDirectory())
+    .map((e) => join(brain, e.name))
+    // La carpeta cambia de fecha solo al crear entradas: cuenta también su transcripción, que crece en cada paso.
+    .filter((d) => Math.max(fecha(d), fecha(join(d, '.system_generated', 'logs', 'transcript.jsonl'))) < limite);
+  const log = join(carpetaAgy(), 'log');
+  const logs = listar(log)
+    .filter((e) => e.isFile() && /^cli-.*\.log$/.test(e.name))
+    .map((e) => join(log, e.name))
+    .filter((f) => fecha(f) < limite);
+  const hubs = listar(carpetaHub())
+    .filter((e) => e.isFile() && /^hub_\d+\.json$/.test(e.name))
+    .map((e) => join(carpetaHub(), e.name))
+    .filter((f) => {
+      try {
+        return !vivo(JSON.parse(readFileSync(f, 'utf8')).pid);
+      } catch {
+        return true;
+      }
+    });
+  const pesoBrain = viejas.reduce((s, d) => s + tamanoDe(d), 0);
+  const pesoLogs = logs.reduce((s, f) => s + tamanoDe(f), 0);
+  const lineas = [
+    `brain: ${viejas.length} conversaciones de más de ${DIAS_MANTENIMIENTO} días (${mb(pesoBrain)})`,
+    `log: ${logs.length} archivos de más de ${DIAS_MANTENIMIENTO} días (${mb(pesoLogs)})`,
+    `daemon: ${hubs.length} hub_*.json de procesos cerrados`,
+  ];
+  const total = viejas.length + logs.length + hubs.length;
+  if (!si) {
+    return {
+      estado: total ? 'por_limpiar' : 'limpio',
+      lineas,
+      detalle: total
+        ? 'Muéstraselo al usuario y, si acepta, repite con --si. No toca las conversaciones recientes, settings.json, config/ ni los plugins.'
+        : 'nada que borrar.',
+    };
+  }
+  for (const d of viejas) rmSync(d, { recursive: true, force: true, maxRetries: 3 });
+  for (const f of [...logs, ...hubs]) rmSync(f, { force: true });
+  return { estado: 'limpio', lineas: lineas.map((l) => `borrado: ${l}`) };
+}
+
+// Avisos de limpieza para --revisar: carpetas de encargo viejas, worktrees sin quitar y un brain/ que pasa de 1 GB.
+export function avisosDeLimpieza(ahora = Date.now()) {
+  const avisos = [];
+  const carpetas = carpetasDeEncargo();
+  const viejas = carpetas.filter((c) => c.fecha < ahora - 14 * 864e5);
+  if (viejas.length) avisos.push(`limpieza: ${viejas.length} carpetas de encargo de más de 14 días en ${raizCarpetas()} (--limpiar-proyecto <ruta> por proyecto, con el sí del usuario)`);
+  const conWorktree = carpetas.filter((c) => {
+    if (existsSync(join(carpetaWorktree(c.carpeta), '.git'))) return true;
+    try {
+      return readdirSync(c.carpeta, { withFileTypes: true }).some((e) => e.isDirectory() && existsSync(join(c.carpeta, e.name, 'repo', '.git')));
+    } catch {
+      return false;
+    }
+  });
+  if (conWorktree.length) avisos.push(`limpieza: worktrees sin limpiar: ${conWorktree.length} (--limpiar <carpeta> tras aplicar el parche)`);
+  const brain = tamanoDe(join(carpetaAgy(), 'brain'));
+  if (brain > 1024 ** 3) avisos.push(`limpieza: brain/ de agy ocupa ${mb(brain)} (--mantenimiento, con el sí del usuario)`);
+  return avisos;
+}
+
 // Varios encargos independientes con una sola llamada del orquestador: cada subcarpeta con encargo.md se ejecuta
 // como un proceso hijo de este script (con todas sus protecciones), hasta 5 a la vez, y solo vuelve una tabla.
 const PARALELO_MAXIMO = 5;
@@ -1722,7 +1978,7 @@ async function correrLote(o, cwdComun) {
   if (o.timeout !== undefined) comunes.push('--timeout', o.timeout);
   if (o['sin-avance'] !== undefined) comunes.push('--sin-avance', o['sin-avance']);
   if (o.esfuerzo) comunes.push('--esfuerzo', o.esfuerzo);
-  for (const flag of ['respaldo', 'permitir-secretos', 'seco']) if (o[flag]) comunes.push(`--${flag}`);
+  for (const flag of ['respaldo', 'permitir-secretos', 'seco', 'worktree']) if (o[flag]) comunes.push(`--${flag}`);
   if (o.acceso) comunes.push('--acceso', o.acceso);
   for (const c of o.terminal) comunes.push('--terminal', c);
   for (const d of o.web) comunes.push('--web', d);
@@ -1822,6 +2078,11 @@ async function principal() {
       incidencias: { type: 'boolean', default: false },
       cuota: { type: 'boolean', default: false },
       revisar: { type: 'boolean', default: false },
+      worktree: { type: 'boolean', default: false },
+      limpiar: { type: 'string' },
+      'limpiar-proyecto': { type: 'string' },
+      mantenimiento: { type: 'boolean', default: false },
+      si: { type: 'boolean', default: false },
     },
   });
   // En un lote, cada encargo trabaja en su subcarpeta salvo que se pida un --cwd común.
@@ -1857,6 +2118,7 @@ async function principal() {
       motivos.length ? `motivos para revisar: ${motivos.join('; ')}` : 'sin motivos automáticos para revisar',
       `incidencias desde esta versión: ${porEstado.length ? porEstado.map(([e, n]) => `${e} ×${n}`).join(', ') : 'ninguna'}${porEstado.some(([, n]) => n >= 3) ? ' (3 o más del mismo tipo: revisar)' : ''}`,
       ...fechasProximas(30).map((f) => `próximo: ${f}`),
+      ...avisosDeLimpieza(),
       'siguiente paso: --incidencias para el detalle; luego corregir, probar, PR, etiqueta y reinstalar (CLAUDE.md del repo).',
     ];
     imprimir({ estado: 'revision', lineas, avisos: lista.aviso ? [lista.aviso] : undefined }, o.formato);
@@ -1871,6 +2133,21 @@ async function principal() {
     const ruta = carpetaNueva(o.carpeta);
     if (o.formato === 'json') imprimir({ estado: 'carpeta', carpeta: ruta }, 'json');
     else process.stdout.write(ruta.replace(/\\/g, '/') + '\n');
+    return 0;
+  }
+  if (o.limpiar !== undefined) {
+    const carpeta = rutaReal(o.limpiar);
+    if (!existsSync(carpeta)) throw new Error(`no existe la carpeta: ${carpeta}`);
+    const quitados = quitarWorktrees(carpeta);
+    imprimir({ estado: 'limpio', detalle: quitados ? `worktree quitado; el parche sigue en ${join(carpeta, 'cambios.patch')}` : 'la carpeta no tenía worktree.' }, o.formato);
+    return 0;
+  }
+  if (o['limpiar-proyecto'] !== undefined) {
+    imprimir(limpiarProyecto(o['limpiar-proyecto'], o.si), o.formato);
+    return 0;
+  }
+  if (o.mantenimiento) {
+    imprimir(mantenimiento(o.si), o.formato);
     return 0;
   }
   // Antes de nada: un acceso rechazado no debe lanzar ni un solo encargo.
@@ -1919,6 +2196,19 @@ async function principal() {
   if (o.modelos) return listarModelos(bin, o);
 
   const carpeta = dirname(encargo);
+  // El proyecto real, aunque agy trabaje en un worktree: lo anota progreso.json para --limpiar-proyecto.
+  const proyecto = cwd;
+  let worktree;
+  if (o.worktree) {
+    const error = (detalle) => {
+      imprimir({ estado: 'error', detalle }, o.formato);
+      return 1;
+    };
+    if (o.modo !== 'edicion') return error('--worktree necesita --modo edicion: en lectura o plan no hay nada que aislar.');
+    worktree = prepararWorktree(cwd, carpeta);
+    if (worktree.error) return error(worktree.error);
+    cwd = worktree.cwd;
+  }
   const addDirs = o['add-dir'].map((d) => rutaReal(d));
   const conTerminal = o.acceso === 'sandbox' || o.terminal.length > 0;
   const ajustes = armarAjustes({ sandbox: o.acceso === 'sandbox', terminal: o.terminal, web: o.web, usuario: permisosDelUsuario() });
@@ -1975,9 +2265,9 @@ async function principal() {
     pedido = resolverModelo(o.modelo, lista.modelos);
   }
   const avisos = () =>
-    [lista.aviso, avisoBusqueda, secretos.length && 'el espacio de trabajo tiene secretos y se permitió delegar igual'].filter(Boolean);
+    [lista.aviso, avisoBusqueda, secretos.length && 'el espacio de trabajo tiene secretos y se permitió delegar igual', worktree?.aviso].filter(Boolean);
   const sinModelo = (detalle) => {
-    registrarIncidencia({ tipo: 'incidencia', proyecto: basename(cwd), modo: o.modo, pedido: o.modelo, estado: 'modelo_invalido', detalle });
+    registrarIncidencia({ tipo: 'incidencia', proyecto: basename(proyecto), modo: o.modo, pedido: o.modelo, estado: 'modelo_invalido', detalle });
     imprimir({ estado: 'modelo_invalido', detalle, disponibles: lista.modelos ?? undefined, avisos: avisos() }, o.formato);
     return 1;
   };
@@ -2035,7 +2325,7 @@ async function principal() {
     const cuotaAntes = await leerCuota();
     const inicio = Date.now();
     const timeout = timeoutPedido ?? topeDeTiempo(modelo);
-    vigilante = crearVigilante({ encargo, conversacion: opciones.conversacion, modelo, esfuerzo: o.esfuerzo, plazoFijo, tope: timeout, carpeta, inicioTotal });
+    vigilante = crearVigilante({ encargo, conversacion: opciones.conversacion, modelo, esfuerzo: o.esfuerzo, plazoFijo, tope: timeout, carpeta, inicioTotal, proyecto });
     const r = await ejecutar(bin, construirArgs({ ...opciones, modelo, timeout }), {
       cwd,
       salida,
@@ -2057,7 +2347,7 @@ async function principal() {
     final.usd = costoUsd(modelo, json?.usage) ?? undefined;
     intentos.push({ modelo, estado: final.estado });
     registrarConsumo({
-      proyecto: basename(cwd),
+      proyecto: basename(proyecto),
       // Con --conversacion, tokens y usd son acumulados: --cuota cuenta una vez cada conversación (su último valor).
       conversacion: idIntento || undefined,
       modelo,
@@ -2168,7 +2458,7 @@ async function principal() {
   if (fallido) {
     registrarIncidencia({
       tipo: 'incidencia',
-      proyecto: basename(cwd),
+      proyecto: basename(proyecto),
       modo: o.modo,
       pedido: o.modelo,
       modelo: final.modelo,
@@ -2188,6 +2478,7 @@ async function principal() {
   }
   if (final.estado === 'modelo_invalido') await refrescar();
   const generados = generadosEnBrain(idConversacion, final.inicio);
+  const parche = worktree ? generarParche(worktree.worktree, carpeta) : {};
   if (ajustes && fechaAjustes() !== ajustesAntes) {
     lista.aviso = [lista.aviso, 'settings.json de agy cambió durante esta ejecución: revísalo, puede haberse dado permisos permanentes.'].filter(Boolean).join(' ');
   }
@@ -2210,6 +2501,8 @@ async function principal() {
     })(),
     conversacion: final.idIntento || undefined,
     archivos,
+    worktree: worktree?.worktree,
+    ...parche,
     saltos_corregidos: saltos.length ? saltos : undefined,
     accesos,
     comandos: comandos.length ? comandos : undefined,
