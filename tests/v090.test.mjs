@@ -305,3 +305,54 @@ test('revisar: avisa de carpetas de encargo de más de 14 días y de worktrees h
   assert.match(texto, /1 carpetas de encargo de más de 14 días/);
   assert.match(texto, /worktrees sin limpiar: 1/);
 });
+
+// --- Hallazgos de la revisión de Neon High (16/12) ---
+
+test('neon: --limpiar nunca borra un repositorio normal que esté en repo/', () => {
+  const p = preparar();
+  const real = join(p.carpeta, 'repo');
+  mkdirSync(real);
+  git(real, 'init', '-q');
+  writeFileSync(join(real, 'importante.txt'), 'no borrar\n');
+  const { resumen } = correr(p, ['--limpiar', p.carpeta]);
+  assert.match(resumen.detalle, /no tenía worktree/);
+  assert.equal(existsSync(join(real, 'importante.txt')), true);
+});
+
+test('neon: --limpiar-proyecto no borra un encargo que sigue corriendo', () => {
+  const p = preparar();
+  writeFileSync(join(p.carpeta, 'progreso.json'), JSON.stringify({ estado: 'trabajando', pid: process.pid, cwd: p.proyecto }));
+  const { resumen } = correr(p, ['--limpiar-proyecto', p.proyecto, '--si']);
+  assert.deepEqual(resumen.en_curso, [p.carpeta]);
+  assert.equal(existsSync(p.carpeta), true);
+});
+
+test('neon: --mantenimiento conserva un hub_*.json ilegible (puede estar a medio escribir)', () => {
+  const p = preparar();
+  mkdirSync(p.env.DELEGAR_AGY_HUB_DIR, { recursive: true });
+  writeFileSync(join(p.env.DELEGAR_AGY_HUB_DIR, 'hub_3.json'), '{"pid": 12');
+  correr(p, ['--mantenimiento', '--si']);
+  assert.equal(existsSync(join(p.env.DELEGAR_AGY_HUB_DIR, 'hub_3.json')), true);
+});
+
+test('neon: --seco --worktree no crea el worktree', () => {
+  const p = preparar();
+  const { resumen } = delegar(p, ['--modo', 'edicion', '--worktree', '--seco']);
+  assert.equal(resumen.estado, 'seco');
+  assert.equal(existsSync(join(p.carpeta, 'repo')), false);
+});
+
+test('neon: --cuota encuentra la transcripción aunque --cwd sea relativo y salta los pasos de subagentes', () => {
+  const p = preparar();
+  const dir = join(p.env.DELEGAR_CLAUDE_PROYECTOS, p.proyecto.replace(/[^A-Za-z0-9]/g, '-'));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 's.jsonl'),
+    JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: 1, cache_read_input_tokens: 99999 } } }) +
+      '\n' +
+      JSON.stringify({ type: 'assistant', isSidechain: true, message: { usage: { input_tokens: 1, cache_read_input_tokens: 5000 } } }) +
+      '\n',
+  );
+  const { resumen } = correr(p, ['--cuota', '--cwd', 'proyecto']);
+  assert.match(resumen.lineas.join('\n'), /contexto 100 mil tokens \(50 % de 200 mil\)/);
+});

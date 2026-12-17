@@ -1398,6 +1398,8 @@ function imprimir(resumen, formato) {
   if (resumen.parche) lineas.push(`parche: ${resumen.parche} · ${resumen.parche_resumen} (worktree: ${resumen.worktree}; aplícalo con git apply --3way y luego --limpiar <carpeta>)`);
   if (resumen.carpetas) lineas.push(...resumen.carpetas.map((c) => `  ${c.carpeta} · ${c.tamano} · ${c.fecha}`));
   if (resumen.sin_proyecto) lineas.push('sin proyecto anotado (no se borran):', ...resumen.sin_proyecto.map((c) => `  ${c.carpeta} · ${c.tamano} · ${c.fecha}`));
+  if (resumen.en_curso) lineas.push('siguen corriendo (no se borran):', ...resumen.en_curso.map((c) => `  ${c}`));
+  if (resumen.parche_error) lineas.push(`parche: ${resumen.parche_error}`);
   if (resumen.borradas) lineas.push(`borradas: ${resumen.borradas.length}`, ...resumen.borradas.map((c) => `  ${c}`));
   if (resumen.saltos_corregidos?.length) lineas.push(`saltos de línea corregidos (\\r\\r\\n → \\r\\n): ${resumen.saltos_corregidos.join(', ')}`);
   if (resumen.accesos) lineas.push(`accesos dados: ${resumen.accesos.join(', ')}`);
@@ -1545,7 +1547,7 @@ const TOPE_TRANSCRIPT_CLAUDE = 4 * 1024 * 1024;
 export function contextoDeClaude(cwd) {
   if (!cwd) return null;
   const base = process.env.DELEGAR_CLAUDE_PROYECTOS || join(homedir(), '.claude', 'projects');
-  const buscado = cwd.replace(/[^A-Za-z0-9]/g, '-').toLowerCase();
+  const buscado = rutaReal(cwd).replace(/[\\/]+$/, '').replace(/[^A-Za-z0-9]/g, '-').toLowerCase();
   let carpeta;
   try {
     const nombre = readdirSync(base, { withFileTypes: true }).find((e) => e.isDirectory() && e.name.toLowerCase() === buscado)?.name;
@@ -1604,7 +1606,8 @@ export function contextoDeClaude(cwd) {
       continue;
     }
     const u = paso?.message?.usage;
-    if (!u || typeof u !== 'object') continue;
+    // Los pasos de un subagente (sidechain) o sin tokens no son el contexto de la sesión.
+    if (!u || typeof u !== 'object' || paso.isSidechain) continue;
     const tokens = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
     // La transcripción no dice el tamaño de la ventana. Pasar de 200 mil sin compactar delata la de 1 M.
     // shortcut: una sesión de 1 M con menos de 200 mil se mide contra 200 mil; DELEGAR_CONTEXTO_MAX la fija.
@@ -1675,7 +1678,8 @@ export async function informeCuota(cwd) {
         [claude.contexto !== undefined && `contexto ${pct(claude.contexto)}`, v(claude['5h'], '5 h'), v(claude.semana, 'semana')].filter(Boolean).join(' · '),
     );
   }
-  const gemini5h = cuota?.grupos?.find((g) => /gemini/i.test(g.grupo))?.ventanas?.['5h']?.usado;
+  // Una lectura vieja de cuota.json pudo reiniciarse ya: no decide el modo.
+  const gemini5h = vieja ? undefined : cuota?.grupos?.find((g) => /gemini/i.test(g.grupo))?.ventanas?.['5h']?.usado;
   const modo = modoSugerido({
     contexto: sesion?.pct ?? claude?.contexto,
     claude5h: claude?.['5h']?.usado,
@@ -1852,22 +1856,40 @@ export function prepararWorktree(cwd, carpeta) {
 }
 
 // Diff del worktree contra HEAD, con los archivos nuevos (add -N) y binarios. Lo aplica el orquestador.
+// Sin la configuración del usuario que cambie el formato (diff externo, sin prefijos) y en bytes: un archivo que no
+// es UTF-8 se corrompería al decodificarlo. El resumen sale de --numstat, que no depende del idioma de git.
+const DIFF_LIMPIO = ['-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'color.diff=never', 'diff', '--no-ext-diff', 'HEAD'];
 export function generarParche(worktree, carpeta) {
   git(worktree, ['add', '-A', '-N']);
-  const diff = git(worktree, ['diff', 'HEAD', '--binary']);
   const archivo = join(carpeta, 'cambios.patch');
-  writeFileSync(archivo, diff.stdout ?? '');
-  const corto = git(worktree, ['diff', 'HEAD', '--shortstat']).stdout.trim();
-  const n = (re) => Number(corto.match(re)?.[1] ?? 0);
-  const archivos = n(/(\d+) files? changed/);
+  const diff = git(worktree, [...DIFF_LIMPIO, '--binary'], { encoding: 'buffer' });
+  if (diff.status !== 0 || diff.error) {
+    return { parche_error: `git diff falló en el worktree: ${String(diff.error?.message ?? diff.stderr).trim().slice(0, 200)}. Revisa los cambios en ${worktree}.` };
+  }
+  writeFileSync(archivo, diff.stdout);
+  const filas = git(worktree, [...DIFF_LIMPIO, '--numstat']).stdout.trim().split('\n').filter(Boolean);
+  const suma = (i) => filas.reduce((s, f) => s + (Number(f.split('\t')[i]) || 0), 0);
   return {
     parche: archivo,
-    parche_resumen: archivos ? `${archivos} archivo${archivos === 1 ? '' : 's'}, +${n(/(\d+) insertion/)} −${n(/(\d+) deletion/)}` : 'sin cambios',
+    parche_resumen: filas.length ? `${filas.length} archivo${filas.length === 1 ? '' : 's'}, +${suma(0)} −${suma(1)}` : 'sin cambios',
   };
 }
 
-// Quita el worktree de una carpeta de encargo (y de sus subcarpetas, si es un lote) con git, para que no quede
-// registrado en el .git del proyecto. Si git no puede, borra la carpeta y poda. Devuelve cuántos quitó.
+// El directorio administrativo (…/.git/worktrees/<nombre>) si `repo` es un worktree enlazado, o null. Un repositorio
+// normal tiene una carpeta .git, no un archivo: nunca se borra (Neon, 16/12: --limpiar sobre un repo real lo borraba).
+function adminDeWorktree(repo) {
+  try {
+    if (!statSync(join(repo, '.git')).isFile()) return null;
+    const destino = readFileSync(join(repo, '.git'), 'utf8').match(/^gitdir:\s*(.+?)\s*$/m)?.[1];
+    return destino && /[\\/]worktrees[\\/][^\\/]+$/.test(destino) ? resolve(repo, destino) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Quita el worktree de una carpeta de encargo (y de sus subcarpetas, si es un lote) y poda su registro en el .git
+// del proyecto. rmSync no sigue enlaces ni uniones (thoth, 25/11: un borrado que las sigue vació un node_modules
+// real); git worktree remove no se usa porque no está claro que no las siga en Windows. Devuelve cuántos quitó.
 export function quitarWorktrees(carpeta) {
   const candidatos = [carpeta];
   try {
@@ -1876,13 +1898,10 @@ export function quitarWorktrees(carpeta) {
   let quitados = 0;
   for (const c of candidatos) {
     const worktree = carpetaWorktree(c);
-    if (!existsSync(join(worktree, '.git'))) continue;
-    const comun = git(worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.trim();
-    const proyecto = comun ? dirname(comun) : null;
-    const r = proyecto ? git(proyecto, ['worktree', 'remove', '--force', worktree]) : { status: 1 };
-    // rmSync no sigue enlaces ni uniones (thoth, 25/11: un borrado que las sigue vació un node_modules real).
-    if (r.status !== 0) rmSync(worktree, { recursive: true, force: true, maxRetries: 3 });
-    if (proyecto) git(proyecto, ['worktree', 'prune']);
+    const admin = adminDeWorktree(worktree);
+    if (!admin) continue;
+    rmSync(worktree, { recursive: true, force: true, maxRetries: 3 });
+    spawnSync('git', ['--git-dir', dirname(dirname(admin)), 'worktree', 'prune'], { windowsHide: true });
     quitados++;
   }
   return quitados;
@@ -1949,10 +1968,32 @@ export function carpetasDeEncargo(base = raizCarpetas()) {
   }
   return entradas
     .filter((e) => e.isDirectory() && !NO_ENCARGOS.has(e.name))
-    .map((e) => {
+    .flatMap((e) => {
       const carpeta = join(base, e.name);
-      return { carpeta, proyecto: proyectoDe(carpeta), fecha: statSync(carpeta).mtimeMs };
+      try {
+        return [{ carpeta, proyecto: proyectoDe(carpeta), fecha: statSync(carpeta).mtimeMs, corriendo: corriendo(carpeta) }];
+      } catch {
+        return [];
+      }
     });
+}
+
+// Un encargo que sigue corriendo (o un lote con alguno corriendo) no se borra: Neon, 16/12.
+function corriendo(carpeta) {
+  const vivoEn = (c) => {
+    try {
+      const p = JSON.parse(readFileSync(join(c, 'progreso.json'), 'utf8'));
+      return p.estado === 'trabajando' && vivo(p.pid);
+    } catch {
+      return false;
+    }
+  };
+  if (vivoEn(carpeta)) return true;
+  try {
+    return readdirSync(carpeta, { withFileTypes: true }).some((e) => e.isDirectory() && vivoEn(join(carpeta, e.name)));
+  } catch {
+    return false;
+  }
 }
 
 
@@ -1962,7 +2003,9 @@ export function carpetasDeEncargo(base = raizCarpetas()) {
 export function limpiarProyecto(proyecto, si) {
   const ruta = rutaReal(proyecto);
   const todas = carpetasDeEncargo();
-  const propias = todas.filter((c) => c.proyecto && dentroDe(ruta, rutaReal(c.proyecto)));
+  const delProyecto = todas.filter((c) => c.proyecto && dentroDe(ruta, rutaReal(c.proyecto)));
+  const propias = delProyecto.filter((c) => !c.corriendo);
+  const enCurso = delProyecto.filter((c) => c.corriendo).map((c) => c.carpeta);
   const ficha = (c) => ({ carpeta: c.carpeta, tamano: mb(tamanoDe(c.carpeta)), fecha: fechaLocal(c.fecha) });
   const sinProyecto = todas.filter((c) => !c.proyecto).map(ficha);
   if (!si) {
@@ -1970,6 +2013,7 @@ export function limpiarProyecto(proyecto, si) {
       estado: propias.length ? 'por_limpiar' : 'limpio',
       carpetas: propias.map(ficha),
       sin_proyecto: sinProyecto.length ? sinProyecto : undefined,
+      en_curso: enCurso.length ? enCurso : undefined,
       detalle: propias.length
         ? `${propias.length} carpetas de encargo de este proyecto. Muéstraselas al usuario y, si acepta, repite con --si para borrarlas (quita también sus worktrees).`
         : 'ninguna carpeta de encargo de este proyecto.',
@@ -1980,7 +2024,7 @@ export function limpiarProyecto(proyecto, si) {
     worktrees += quitarWorktrees(c.carpeta);
     rmSync(c.carpeta, { recursive: true, force: true, maxRetries: 3 });
   }
-  return { estado: 'limpio', borradas: propias.map((c) => c.carpeta), worktrees_quitados: worktrees || undefined, sin_proyecto: sinProyecto.length ? sinProyecto : undefined };
+  return { estado: 'limpio', borradas: propias.map((c) => c.carpeta), worktrees_quitados: worktrees || undefined, en_curso: enCurso.length ? enCurso : undefined, sin_proyecto: sinProyecto.length ? sinProyecto : undefined };
 }
 
 // --mantenimiento: lo que agy acumula sin límite (brain/ pesaba 419 MB con 897 conversaciones el 16/12). Solo lo de
@@ -1988,11 +2032,12 @@ export function limpiarProyecto(proyecto, si) {
 const DIAS_MANTENIMIENTO = 30;
 export function mantenimiento(si, ahora = Date.now()) {
   const limite = ahora - DIAS_MANTENIMIENTO * 864e5;
-  const fecha = (ruta) => {
+  // Ante la duda se conserva: una fecha ilegible no cuenta como vieja (salvo una transcripción que no existe).
+  const fecha = (ruta, siFalta = Infinity) => {
     try {
       return statSync(ruta).mtimeMs;
-    } catch {
-      return 0;
+    } catch (e) {
+      return e.code === 'ENOENT' ? siFalta : Infinity;
     }
   };
   const listar = (dir) => {
@@ -2007,7 +2052,7 @@ export function mantenimiento(si, ahora = Date.now()) {
     .filter((e) => e.isDirectory())
     .map((e) => join(brain, e.name))
     // La carpeta cambia de fecha solo al crear entradas: cuenta también su transcripción, que crece en cada paso.
-    .filter((d) => Math.max(fecha(d), fecha(join(d, '.system_generated', 'logs', 'transcript.jsonl'))) < limite);
+    .filter((d) => Math.max(fecha(d), fecha(join(d, '.system_generated', 'logs', 'transcript.jsonl'), 0)) < limite);
   const log = join(carpetaAgy(), 'log');
   const logs = listar(log)
     .filter((e) => e.isFile() && /^cli-.*\.log$/.test(e.name))
@@ -2020,7 +2065,8 @@ export function mantenimiento(si, ahora = Date.now()) {
       try {
         return !vivo(JSON.parse(readFileSync(f, 'utf8')).pid);
       } catch {
-        return true;
+        // Ilegible: quizá Antigravity lo está escribiendo al arrancar.
+        return false;
       }
     });
   const pesoBrain = viejas.reduce((s, d) => s + tamanoDe(d), 0);
@@ -2314,9 +2360,13 @@ async function principal() {
   let worktree;
   if (o.worktree) {
     if (o.modo !== 'edicion') return error('--worktree necesita --modo edicion: en lectura o plan no hay nada que aislar.');
-    worktree = prepararWorktree(cwd, carpeta);
-    if (worktree.error) return error(worktree.error);
-    cwd = worktree.cwd;
+    // Con --seco no se crea nada: el comando se muestra con el proyecto como carpeta de trabajo.
+    if (!o.seco) {
+      worktree = prepararWorktree(cwd, carpeta);
+      if (worktree.error) return error(worktree.error);
+      cwd = worktree.cwd;
+      if (process.platform === 'win32' && cwd.length > LARGO_MAXIMO_CWD) return error(`el worktree queda en una ruta de ${cwd.length} caracteres y Windows no ejecuta procesos ahí: usa una carpeta de encargo más corta.`);
+    }
   }
   const addDirs = o['add-dir'].map((d) => rutaReal(d));
   const conTerminal = o.acceso === 'sandbox' || o.terminal.length > 0;
