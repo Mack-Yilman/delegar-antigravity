@@ -31,10 +31,12 @@ import {
   appendFileSync,
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   readSync,
   realpathSync,
   renameSync,
@@ -503,7 +505,7 @@ function agruparModelos(lista) {
 // --- Ejecución de agy ---
 
 const MODOS = { lectura: 'plan', plan: 'plan', edicion: 'accept-edits' };
-const CODIGOS = { ok: 0, seco: 0, modelos: 0, incompleto: 2, edito_en_lectura: 2, parcial: 2, pide_permiso: 2, cuota: 3, secretos: 4, permiso_rechazado: 5 };
+const CODIGOS = { ok: 0, seco: 0, modelos: 0, incompleto: 2, edito_en_lectura: 2, parcial: 2, pide_permiso: 2, cuota: 3, secretos: 4, permiso_rechazado: 5, git_alterado: 6 };
 
 // Textos con los que agy (o el servicio detrás) avisa de cada problema. El de cuota aún no se ha visto en
 // real: cuando aparezca, copia su texto en references/modelos.md y ajusta CUOTA si no coincide.
@@ -1207,8 +1209,8 @@ const dentroDe = (base, ruta) => {
 // Fecha de modificación de cada archivo, para saber qué tocó agy. En el --cwd: con git, los archivos con cambios
 // y los ignorados (CLAUDE.md, .env); sin git, todo el árbol hasta un tope (si lo supera, no se sabe). Además,
 // el árbol de cada carpeta extra (la del encargo y las de --add-dir) que quede fuera: agy también escribe ahí.
-function fotoArchivos(cwd, extras = []) {
-  const principal = fotoGit(cwd) ?? fotoArbol(cwd);
+function fotoArchivos(cwd, extras = [], sinGit = false) {
+  const principal = (sinGit ? null : fotoGit(cwd)) ?? fotoArbol(cwd);
   if (!principal) return null;
   const fotos = [principal];
   for (const dir of extras) {
@@ -1235,12 +1237,11 @@ function fotoGit(cwd) {
   if (raiz.status !== 0) return null;
   const base = resolve(raiz.stdout.trim());
   const git = (...args) => spawnSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: base, encoding: 'utf8' });
-  const estado = git('status', '--porcelain', '-uall');
+  // ls-files no lee el contenido de los archivos: no ejecuta filtros (que agy pudo definir) ni entra en submódulos.
+  // Los versionados y los nuevos con su fecha; los que no cambiaron tienen la misma antes y después.
+  const estado = git('ls-files', '--cached', '--others', '--exclude-standard');
   if (estado.status !== 0) return null;
-  const rutas = estado.stdout
-    .split('\n')
-    .filter(Boolean)
-    .map((l) => l.slice(3).split(' -> ').at(-1));
+  const rutas = estado.stdout.split('\n').filter(Boolean);
   // Las carpetas ignoradas enteras (node_modules/) salen con «/» final y se omiten.
   const ignorados = git('ls-files', '--others', '--ignored', '--exclude-standard', '--directory');
   if (ignorados.status === 0) rutas.push(...ignorados.stdout.split('\n').filter((l) => l && !l.endsWith('/')));
@@ -1445,7 +1446,7 @@ function rutaReal(ruta) {
 // solo cada ejecución que no termina en ok, y el orquestador agrega lecciones con --anotar; --incidencias las
 // resume para mejorar la skill. Nunca guarda el encargo ni la respuesta: pueden tener datos del usuario.
 
-export const VERSION = '0.9.0';
+export const VERSION = '0.9.1';
 // Para el protocolo de actualización (--revisar): fecha de esta versión, versión de agy con la que se probó y la
 // lista de `agy models` que conocía. Lo que se salga de esto es motivo para revisar la skill.
 export const FECHA_VERSION = '2026-12-16';
@@ -1881,12 +1882,124 @@ function adminDesdeProyecto(proyecto, worktree) {
 
 // Después de agy, todo git del script usa la carpeta administrativa real y no ejecuta core.fsmonitor (tampoco en el
 // modo normal, donde agy puede tocar .git/config del proyecto). Las variables valen para este proceso y sus hijos.
-function blindarGit(worktree) {
+function blindarGit(worktree, huella) {
   Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: 'false' });
   if (worktree) Object.assign(process.env, { GIT_DIR: worktree.admin, GIT_WORK_TREE: worktree.worktree });
+  else if (huella?.gitDir && huella.raiz) Object.assign(process.env, { GIT_DIR: huella.gitDir, GIT_WORK_TREE: huella.raiz });
   if (worktree && adminDeWorktree(worktree.worktree) !== worktree.admin) {
     return 'agy cambió el archivo .git del worktree: el script lo ignoró y usó el registro del proyecto. Revisa el parche con cuidado y no corras git dentro del worktree.';
   }
+}
+
+// Lo que agy (que edita en cualquier modo) puede dejar en el .git del proyecto para que el git del orquestador, después,
+// ejecute un comando suyo fuera del sandbox: configuración (filtros, include.path, core.hooksPath, core.fsmonitor),
+// commondir (que lleva a git a otro .git), atributos y hooks, en cualquier nivel (worktrees/<n>/, modules/<sub>/).
+// También un .git nuevo entre el --cwd y la raíz del repo, que git encontraría antes que el real. Se lee antes de
+// lanzar agy y, al terminar, se compara y se repone sin ejecutar git (pendiente de la 0.9.0; revisión de Neon, 16/12).
+// shortcut: no vigila el archivo .git dentro de cada submódulo ni lo que esté fuera de .git (un core.hooksPath o un
+// include.path que el usuario ya tenía hacia el árbol): eso sale en «archivos tocados» como cualquier código de agy.
+const esVigilado = (rel) => /(^|[\\/])(config|config\.worktree|commondir|attributes)$/.test(rel) || /(^|[\\/])hooks[\\/]/.test(rel);
+const SIN_RECORRER = new Set(['objects', 'refs', 'logs', 'lfs', 'rr-cache']);
+function vigiladosEn(dir) {
+  const salida = [];
+  const visitar = (rel) => {
+    let entradas;
+    try {
+      entradas = readdirSync(join(dir, rel), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entradas) {
+      const r = rel ? join(rel, e.name) : e.name;
+      if (e.isDirectory()) {
+        if (!SIN_RECORRER.has(e.name)) visitar(r);
+      } else if (e.isSymbolicLink() || esVigilado(r)) salida.push(r);
+    }
+  };
+  visitar('');
+  return salida;
+}
+// Un archivo (con su contenido y su modo), una carpeta o nada. Sin seguir enlaces.
+function leerEntrada(ruta) {
+  try {
+    const st = lstatSync(ruta);
+    if (st.isDirectory()) return { carpeta: true };
+    return { datos: st.isSymbolicLink() ? Buffer.from(`enlace a ${readlinkSync(ruta)}`) : readFileSync(ruta), modo: st.mode };
+  } catch {
+    return null;
+  }
+}
+function sinEnlaces(base, ruta) {
+  const rel = relative(base, dirname(ruta));
+  if (rel.startsWith('..') || isAbsolute(rel)) return false;
+  let actual = base;
+  for (const parte of rel ? rel.split(/[\\/]/) : []) {
+    actual = join(actual, parte);
+    try {
+      const st = lstatSync(actual);
+      if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    } catch {
+      return true; // no existe: se crea como carpeta real
+    }
+  }
+  return true;
+}
+const igual = (a, b) => (!a && !b) || (a && b && (a.carpeta ? b.carpeta : !b.carpeta && a.datos.equals(b.datos)));
+// Las carpetas desde el --cwd hasta la raíz del repo (o solo el --cwd, sin git): en cada una, git buscaría un .git.
+function carpetasHastaRaiz(cwd, raiz) {
+  const salida = [resolve(cwd)];
+  while (raiz && dentroDe(raiz, salida.at(-1)) && relative(raiz, salida.at(-1)) !== '') salida.push(dirname(salida.at(-1)));
+  return salida;
+}
+export function huellaGit(cwd) {
+  const r = git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir', '--show-toplevel']);
+  const [comun, gitDir, raiz] = r.status === 0 ? r.stdout.trim().split('\n') : [];
+  const archivos = new Map(comun ? vigiladosEn(comun).map((n) => [n, leerEntrada(join(comun, n))]) : []);
+  const puntos = new Map(carpetasHastaRaiz(cwd, raiz).map((c) => [join(c, '.git'), leerEntrada(join(c, '.git'))]));
+  return { comun, gitDir, raiz, archivos, puntos };
+}
+// Repone lo que agy cambió y deja su versión en <carpeta>/git-de-agy/ para revisarla. Cada archivo va por separado:
+// uno que no se puede reponer no impide reponer los demás, y queda en «fallidos».
+export function restaurarGit(huella, carpeta) {
+  const cambiados = [];
+  const fallidos = [];
+  const copia = join(carpeta, 'git-de-agy');
+  const reponer = (ruta, antes, ahora, nombre, destino, base) => {
+    if (igual(antes, ahora)) return;
+    cambiados.push(nombre);
+    try {
+      if (!sinEnlaces(base, ruta)) throw new Error('hay un enlace en el camino');
+      if (ahora) {
+        mkdirSync(dirname(destino), { recursive: true });
+        if (ahora.carpeta) renameSync(ruta, destino);
+        else writeFileSync(destino, ahora.datos);
+      }
+      if (antes?.carpeta) {
+        if (!lstatSync(ruta).isDirectory()) throw new Error('era una carpeta');
+        return;
+      }
+      rmSync(ruta, { recursive: true, force: true });
+      if (antes) {
+        mkdirSync(dirname(ruta), { recursive: true });
+        writeFileSync(ruta, antes.datos, { mode: antes.modo });
+      }
+    } catch {
+      fallidos.push(nombre);
+    }
+  };
+  if (huella.comun) {
+    const profundidad = (n) => n.split(/[\\/]/).length;
+    const nombres = [...new Set([...huella.archivos.keys(), ...vigiladosEn(huella.comun)])].sort((a, b) => profundidad(a) - profundidad(b));
+    for (const n of nombres) {
+      const ruta = join(huella.comun, n);
+      reponer(ruta, huella.archivos.get(n) ?? null, leerEntrada(ruta), `.git/${n.replace(/\\/g, '/')}`, join(copia, n), dirname(huella.comun));
+    }
+  }
+  let i = 0;
+  for (const [ruta, antes] of huella.puntos) {
+    reponer(ruta, antes, leerEntrada(ruta), relative(huella.raiz ?? dirname(ruta), ruta).replace(/\\/g, '/') || '.git', join(copia, `punto-${++i}`, '.git'), huella.raiz ?? dirname(ruta));
+  }
+  return { cambiados, fallidos };
 }
 
 // Diff del worktree contra HEAD, con los archivos nuevos (add -N) y binarios. Lo aplica el orquestador.
@@ -2205,6 +2318,9 @@ async function correrLote(o, cwdComun) {
       hijo.once('exit', cerrar);
     });
 
+  // Un hijo que arranca tarde podría tomar como base lo que el agy de otro hijo dejó en .git: el padre toma la huella
+  // antes de lanzar a todos y repone al final.
+  const huellaLote = cwdComun && !o.worktree ? huellaGit(resolve(cwdComun)) : null;
   const resultados = new Array(carpetas.length);
   let siguiente = 0;
   const trabajador = async () => {
@@ -2215,12 +2331,14 @@ async function correrLote(o, cwdComun) {
   };
   await Promise.all(Array.from({ length: Math.min(paralelo, carpetas.length) }, trabajador));
 
+  const alteradoLote = huellaLote ? restaurarGit(huellaLote, raiz) : { cambiados: [], fallidos: [] };
   const buenos = new Set(['ok', 'seco']);
   const tabla = ['| Encargo | Estado | Modelo | Tiempo |', '|---|---|---|---|'];
   for (const r of resultados) tabla.push(`| ${r.carpeta} | ${r.estado} | ${r.modelo ?? '?'} | ${r.segundos !== undefined ? duracion(r.segundos) : '?'} |`);
   const fallidos = resultados.filter((r) => !buenos.has(r.estado));
+  const gitLote = alteradoLote.cambiados.length || resultados.some((r) => r.estado === 'git_alterado');
   const resumen = {
-    estado: fallidos.length ? 'lote_con_fallos' : 'ok',
+    estado: gitLote ? 'git_alterado' : fallidos.length ? 'lote_con_fallos' : 'ok',
     lote: raiz,
     encargos: resultados.map(({ carpeta, estado, modelo, segundos, detalle, respuesta_completa }) => ({ carpeta, estado, modelo, segundos, detalle, respuesta_completa })),
     tabla: o.formato === 'json' ? undefined : tabla,
@@ -2228,8 +2346,11 @@ async function correrLote(o, cwdComun) {
       ? `${fallidos.length} de ${resultados.length} sin ok: ${fallidos.map((r) => `${r.carpeta} (${r.estado}: ${(r.detalle ?? '').slice(0, 120)})`).join('; ')}. El resumen completo de cada uno está en su resumen.json.`
       : `las respuestas están en <subcarpeta>/respuesta.md; el resumen de cada una, en su resumen.json.`,
   };
+  if (alteradoLote.cambiados.length) {
+    resumen.detalle = `agy modificó ${alteradoLote.cambiados.join(', ')} del repositorio común. ${alteradoLote.fallidos.length ? `NO SE PUDO REPONER ${alteradoLote.fallidos.join(', ')}: no corras git en el proyecto hasta revisarlo a mano.` : 'El script repuso lo que había antes del lote, sin correr git.'} La versión de agy está en ${join(raiz, 'git-de-agy')}. ${resumen.detalle}`;
+  }
   imprimir(resumen, o.formato);
-  return fallidos.length ? 2 : 0;
+  return gitLote ? CODIGOS.git_alterado : fallidos.length ? 2 : 0;
 }
 
 async function principal() {
@@ -2488,6 +2609,7 @@ async function principal() {
   }
 
   const extras = [carpeta, ...addDirs];
+  const huella = huellaGit(cwd);
   const antes = fotoArchivos(cwd, extras);
   // Un comando autorizado con --terminal corre fuera del sandbox y podría darse permisos permanentes.
   const fechaAjustes = () => {
@@ -2589,7 +2711,9 @@ async function principal() {
     if (!['modelo_mudo', 'transitorio'].includes(final.estado)) break;
   }
   if (!final) return sinModelo('Ningún modelo de la cadena de respaldo está en agy models.');
-  avisoGit = blindarGit(worktree);
+  avisoGit = blindarGit(worktree, huella);
+  // Antes de cualquier git: si agy tocó el .git del proyecto, se repone el original.
+  const gitAlterado = restaurarGit(huella, carpeta);
 
   const { json } = final;
   if (final.estado === 'cuota') {
@@ -2624,9 +2748,10 @@ async function principal() {
       }
     }
   }
-  const despues = fotoArchivos(cwd, extras);
+  // Sin git antes de agy, no se usa uno que agy haya creado.
+  const despues = fotoArchivos(cwd, extras, !huella.comun);
   const excluir = [...PROPIOS, ...ENTRADAS].map((n) => join(carpeta, n)).concat(encargo);
-  const archivos = archivosTocados(antes, despues, excluir);
+  const archivos = archivosTocados(antes, despues, excluir)?.filter((a) => !/(^|\/)git-de-agy\//.test(a));
   let avisoAjenos;
   const idConversacion = final.idIntento || opciones.conversacion;
   const pasos = pasosDeAgy(idConversacion, final.inicio);
@@ -2656,6 +2781,13 @@ async function principal() {
     if (inexistentes > 0) {
       final.detalle += ` Antes buscó ${inexistentes} archivos que no existen: dile en el encargo cuáles existen y que no busque otros.`;
     }
+  }
+  // Va al final: tiene prioridad sobre cualquier otro estado.
+  if (gitAlterado.cambiados.length) {
+    marcar(
+      'git_alterado',
+      `agy modificó ${gitAlterado.cambiados.join(', ')} del repositorio: pudo intentar que git ejecutara un comando suyo fuera del sandbox. ${gitAlterado.fallidos.length ? `NO SE PUDO REPONER ${gitAlterado.fallidos.join(', ')}: no corras git en el proyecto hasta revisarlo a mano.` : 'El script repuso el original sin correr git.'} La versión de agy está en ${join(carpeta, 'git-de-agy')} (revísala, no la ejecutes). No uses su trabajo sin revisar el diff y avisa al usuario.`,
+    );
   }
   // Una línea por ejecución: agy-salida.json y agy-errores.txt se sobrescriben en cada intento y en cada
   // continuación, y un fallo raro (cuota, cuelgue) no se repite a pedido.

@@ -1,5 +1,15 @@
 # Historial de versiones
 
+## 0.9.1 — 2026-12-16
+
+Corrección de seguridad: sin `--worktree`, agy alcanza el `.git` del proyecto y podía dejar ahí algo que git ejecutara después, fuera del sandbox y con el acceso del usuario (un filtro `filter.<x>.clean`, un `include.path`, un hook o un `commondir` que lleva a git a otro `.git`). La 0.9.0 solo había cerrado `core.fsmonitor`.
+
+- **Protección del `.git` del proyecto:** antes de lanzar agy, el script guarda la configuración, los atributos, los `commondir` y los hooks de todo `.git` (también `worktrees/<n>/` y `modules/<submódulo>/`) y los `.git` que hubiera entre el `--cwd` y la raíz del repo. Al terminar compara leyendo solo archivos y, sin correr git, repone los originales, quita lo nuevo (también un `.git` que agy haya creado en una subcarpeta) y deja la versión de agy en `git-de-agy/` dentro de la carpeta del encargo.
+- **Sin seguir enlaces:** un enlace o una unión dentro de `.git` cuenta como cambio y se quita antes de reponer lo que había debajo, y el script nunca escribe, borra ni mueve a través de un enlace (por ejemplo, una subcarpeta del `--cwd` que agy cambió por una unión hacia otro repositorio): eso queda como no repuesto.
+- **`--lote` con `--cwd` común:** el lote toma su propia huella antes de lanzar los encargos y repone al final, por si un encargo tomó como base lo que el agy de otro ya había cambiado.
+- **Estado `git_alterado` (código 6):** tiene prioridad sobre cualquier otro. Si algo no se pudo reponer, el detalle lo dice y pide no correr git en el proyecto hasta revisarlo a mano.
+- **El git del script ya no lee contenido después de agy:** `ls-files` en lugar de `git status` (que ejecuta filtros y entra en submódulos) y `GIT_DIR`/`GIT_WORK_TREE` fijos en el `.git` que había antes de agy. Así, ni un filtro en un archivo del árbol que el usuario ya incluía desde su configuración se ejecuta antes de que el orquestador revise el diff.
+
 ## 0.9.0 — 2026-12-16
 
 agy pasa a trabajar como implementador aislado en un git worktree, la skill reparte el trabajo según la cuota de Claude Code y de Gemini, y suma comandos de limpieza y mantenimiento.
