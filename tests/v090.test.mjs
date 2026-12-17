@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fechasProximas, modoSugerido, rutaEsquema } from '../skills/delegar-antigravity/scripts/agy.mjs';
+import { LISTA_2411 } from './listas-modelos.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = join(repo, 'skills', 'delegar-antigravity', 'scripts', 'agy.mjs');
@@ -26,7 +27,7 @@ const nueva = (prefijo) => {
 const git = (cwd, ...a) => spawnSync('git', a, { cwd, encoding: 'utf8' });
 
 // Un proyecto con git (con .env y CLAUDE.md ignorados), las carpetas propias del script y un entorno aislado.
-function preparar({ conGit = true } = {}) {
+function preparar({ conGit = true, conEnv = false } = {}) {
   const base = nueva('agy090-');
   const proyecto = join(base, 'proyecto');
   const carpetas = join(base, 'carpetas');
@@ -40,13 +41,14 @@ function preparar({ conGit = true } = {}) {
     git(proyecto, 'init', '-q');
     git(proyecto, 'add', '.');
     git(proyecto, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init');
-    writeFileSync(join(proyecto, '.env'), 'CLAVE=inventada\n');
   }
+  if (conEnv) writeFileSync(join(proyecto, '.env'), 'CLAVE=inventada\n');
   const encargo = join(carpeta, 'encargo.md');
   writeFileSync(encargo, 'Encargo de prueba.\n');
   const env = {
     AGY_BIN: falso,
     FAKE_AGY_ESCENARIO: 'exito',
+    FAKE_AGY_MODELOS: LISTA_2411.join(','),
     FAKE_AGY_REGISTRO: join(base, 'registro.jsonl'),
     DELEGAR_AGY_CACHE: join(base, 'cache'),
     DELEGAR_AGY_INCIDENCIAS: join(base, 'incidencias.jsonl'),
@@ -161,7 +163,7 @@ test('cuota: lee el contexto de Claude de la transcripción más reciente del pr
 // --- B: --worktree ---
 
 test('worktree: agy edita en una copia aislada, el resumen trae cambios.patch y el proyecto no cambia', () => {
-  const p = preparar();
+  const p = preparar({ conEnv: true });
   const { resumen, llamadas } = delegar(p, ['--modo', 'edicion', '--worktree'], { FAKE_AGY_ESCENARIO: 'edita' });
   assert.equal(resumen.estado, 'ok');
   const wt = join(p.carpeta, 'repo');

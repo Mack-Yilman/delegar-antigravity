@@ -32,6 +32,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -133,6 +134,8 @@ export function fechasProximas(dias, dia = hoy()) {
   const tope = `${limite.getFullYear()}-${String(limite.getMonth() + 1).padStart(2, '0')}-${String(limite.getDate()).padStart(2, '0')}`;
   const eventos = [];
   for (const [familia, tramos] of Object.entries(PRECIOS)) {
+    // Una familia ya retirada no anuncia futuros cambios de precio.
+    if (Object.entries(RETIROS).some(([clave, f]) => clave.includes(`-${familia}-`) && dia >= f)) continue;
     tramos.forEach((t, i) => {
       const siguiente = tramos[i + 1];
       if (!t.hasta || !siguiente) return;
@@ -1343,6 +1346,13 @@ export function extraerJson(texto) {
   return undefined;
 }
 
+// Un esquema relativo se busca primero junto al encargo; si no está ahí, respecto al directorio actual.
+export function rutaEsquema(esquema, carpeta) {
+  if (isAbsolute(esquema)) return esquema;
+  const propio = join(carpeta, esquema);
+  return existsSync(propio) ? propio : resolve(esquema);
+}
+
 function imprimir(resumen, formato) {
   if (formato === 'json') {
     process.stdout.write(JSON.stringify(resumen, null, 2) + '\n');
@@ -1513,6 +1523,92 @@ export function lineaCuota(c) {
   return [`${c.grupo ?? 'cuota'}:`, [v('5h', '5 h'), v('semana', 'semana')].filter(Boolean).join(' · ')].join(' ');
 }
 
+// Modo de delegación sugerido según el margen de Gemini y la presión de contexto o cuota en Claude.
+export function modoSugerido({ contexto, claude5h, gemini5h } = {}) {
+  // Sin margen en Gemini, delegar más agotaría agy: Claude vuelve a tomar el control.
+  if (gemini5h >= 80) return 'control';
+  // Contexto o cuota de 5 h de Claude casi llenos: delegar más para ahorrar tokens propios.
+  if (contexto >= 75 || claude5h >= 80) return 'ahorro';
+  // Contexto pasado de la mitad: equilibrar el trabajo entre Claude y agy.
+  if (contexto >= 50) return 'equilibrio';
+  // Con margen amplio, Claude mantiene el control directo.
+  return 'control';
+}
+
+const TOPE_TRANSCRIPT_CLAUDE = 4 * 1024 * 1024;
+
+// Tokens de contexto de la última sesión de Claude Code en este proyecto, o null si no hay transcripción.
+// shortcut: con dos sesiones en el mismo proyecto lee la más reciente.
+export function contextoDeClaude(cwd) {
+  if (!cwd) return null;
+  const base = process.env.DELEGAR_CLAUDE_PROYECTOS || join(homedir(), '.claude', 'projects');
+  const buscado = cwd.replace(/[^A-Za-z0-9]/g, '-').toLowerCase();
+  let carpeta;
+  try {
+    const nombre = readdirSync(base, { withFileTypes: true }).find((e) => e.isDirectory() && e.name.toLowerCase() === buscado)?.name;
+    if (!nombre) return null;
+    carpeta = join(base, nombre);
+  } catch {
+    return null;
+  }
+  let archivos;
+  try {
+    archivos = readdirSync(carpeta)
+      .filter((n) => n.endsWith('.jsonl'))
+      .flatMap((n) => {
+        try {
+          const ruta = join(carpeta, n);
+          return [{ ruta, mtimeMs: statSync(ruta).mtimeMs }];
+        } catch {
+          return [];
+        }
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  } catch {
+    return null;
+  }
+  if (!archivos.length) return null;
+  const elegido = archivos[0];
+  let texto;
+  let fd;
+  try {
+    const tam = statSync(elegido.ruta).size;
+    const inicio = Math.max(0, tam - TOPE_TRANSCRIPT_CLAUDE);
+    const largo = tam - inicio;
+    if (!largo) return null;
+    const buf = Buffer.allocUnsafe(largo);
+    fd = openSync(elegido.ruta, 'r');
+    const leidos = readSync(fd, buf, 0, largo, inicio);
+    texto = buf.subarray(0, leidos).toString('utf8');
+    // Al cortar a mitad de archivo la primera línea queda truncada: se descarta.
+    if (inicio > 0) {
+      const salto = texto.indexOf('\n');
+      if (salto !== -1) texto = texto.slice(salto + 1);
+    }
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+  const maximo = Number(process.env.DELEGAR_CONTEXTO_MAX) || 200000;
+  const lineas = texto.split(/\r?\n/);
+  for (let i = lineas.length - 1; i >= 0; i--) {
+    const l = lineas[i].trim();
+    if (!l) continue;
+    let paso;
+    try {
+      paso = JSON.parse(l);
+    } catch {
+      continue;
+    }
+    const u = paso?.message?.usage;
+    if (!u || typeof u !== 'object') continue;
+    const tokens = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+    return { tokens, maximo, pct: (tokens / maximo) * 100, fecha: elegido.mtimeMs };
+  }
+  return null;
+}
+
 // Uso de Claude Code, si la statusline lo guarda (extras/statusline-uso.mjs del repo).
 function leerUsoClaude() {
   const archivo = process.env.DELEGAR_USO_CLAUDE || join(homedir(), '.claude', 'uso-claude.json');
@@ -1523,7 +1619,7 @@ function leerUsoClaude() {
   }
 }
 
-export async function informeCuota() {
+export async function informeCuota(cwd) {
   const lineas = [];
   let cuota = await leerCuota();
   let vieja = '';
@@ -1559,6 +1655,12 @@ export async function informeCuota() {
           .join(' | '),
     );
   }
+  const sesion = contextoDeClaude(cwd);
+  if (sesion) {
+    lineas.push(
+      `Claude Code (esta sesión): contexto ${Math.round(sesion.tokens / 1000)} mil tokens (${Math.round(sesion.pct)} % de ${Math.round(sesion.maximo / 1000)} mil)`,
+    );
+  }
   const claude = leerUsoClaude();
   if (claude) {
     const edad = Math.round((ahora - (claude.fecha ?? 0)) / 60000);
@@ -1568,7 +1670,14 @@ export async function informeCuota() {
         [claude.contexto !== undefined && `contexto ${pct(claude.contexto)}`, v(claude['5h'], '5 h'), v(claude.semana, 'semana')].filter(Boolean).join(' · '),
     );
   }
-  return lineas;
+  const gemini5h = cuota?.grupos?.find((g) => /gemini/i.test(g.grupo))?.ventanas?.['5h']?.usado;
+  const modo = modoSugerido({
+    contexto: sesion?.pct ?? claude?.contexto,
+    claude5h: claude?.['5h']?.usado,
+    gemini5h,
+  });
+  lineas.push(`modo sugerido: ${modo}`);
+  return { lineas, modo };
 }
 
 function archivoIncidencias() {
@@ -1841,11 +1950,6 @@ export function carpetasDeEncargo(base = raizCarpetas()) {
     });
 }
 
-const comparable = (r) => (process.platform === 'win32' ? r.toLowerCase() : r);
-const dentroDe = (ruta, base) => {
-  const r = relative(comparable(base), comparable(ruta));
-  return r === '' || (!r.startsWith('..') && !isAbsolute(r));
-};
 
 // --limpiar-proyecto: lista las carpetas de encargo de un proyecto y solo con --si las borra (decisión de Mack,
 // 2026-12-16: al cerrar, con confirmación). Nunca toca las de otros proyectos, las que no dicen de qué proyecto
@@ -1853,7 +1957,7 @@ const dentroDe = (ruta, base) => {
 export function limpiarProyecto(proyecto, si) {
   const ruta = rutaReal(proyecto);
   const todas = carpetasDeEncargo();
-  const propias = todas.filter((c) => c.proyecto && dentroDe(rutaReal(c.proyecto), ruta));
+  const propias = todas.filter((c) => c.proyecto && dentroDe(ruta, rutaReal(c.proyecto)));
   const ficha = (c) => ({ carpeta: c.carpeta, tamano: mb(tamanoDe(c.carpeta)), fecha: fechaLocal(c.fecha) });
   const sinProyecto = todas.filter((c) => !c.proyecto).map(ficha);
   if (!si) {
@@ -1990,10 +2094,7 @@ async function correrLote(o, cwdComun) {
   const uno = (carpeta) =>
     new Promise((listo) => {
       const args = [fileURLToPath(import.meta.url), '--encargo', join(carpeta, 'encargo.md'), '--cwd', cwdComun ? resolve(cwdComun) : carpeta, ...comunes];
-      if (o.esquema) {
-        const propio = join(carpeta, o.esquema);
-        args.push('--esquema', isAbsolute(o.esquema) ? o.esquema : existsSync(propio) ? propio : resolve(o.esquema));
-      }
+      if (o.esquema) args.push('--esquema', rutaEsquema(o.esquema, carpeta));
       // Salida a archivos, como con agy: nada retiene una tubería.
       const salida = join(carpeta, 'resumen.json');
       const errores = join(carpeta, 'lote-errores.txt');
@@ -2102,7 +2203,8 @@ async function principal() {
     return 0;
   }
   if (o.cuota) {
-    imprimir({ estado: 'cuota_actual', lineas: await informeCuota() }, o.formato);
+    const { lineas, modo } = await informeCuota(o.cwd);
+    imprimir({ estado: 'cuota_actual', lineas, modo }, o.formato);
     return 0;
   }
   if (o.revisar) {
@@ -2196,14 +2298,16 @@ async function principal() {
   if (o.modelos) return listarModelos(bin, o);
 
   const carpeta = dirname(encargo);
+  const error = (detalle) => {
+    imprimir({ estado: 'error', detalle }, o.formato);
+    return 1;
+  };
+  const esquema = o.esquema && rutaEsquema(o.esquema, carpeta);
+  if (esquema && !existsSync(esquema)) return error(`no existe el esquema: ${esquema}`);
   // El proyecto real, aunque agy trabaje en un worktree: lo anota progreso.json para --limpiar-proyecto.
   const proyecto = cwd;
   let worktree;
   if (o.worktree) {
-    const error = (detalle) => {
-      imprimir({ estado: 'error', detalle }, o.formato);
-      return 1;
-    };
     if (o.modo !== 'edicion') return error('--worktree necesita --modo edicion: en lectura o plan no hay nada que aislar.');
     worktree = prepararWorktree(cwd, carpeta);
     if (worktree.error) return error(worktree.error);
@@ -2229,7 +2333,7 @@ async function principal() {
     modo: o.modo,
     esfuerzo: o.esfuerzo,
     conversacion: o.conversacion,
-    esquema: o.esquema && resolve(o.esquema),
+    esquema,
     addDirs,
     cwd,
   };
@@ -2411,6 +2515,21 @@ async function principal() {
     estructurado = extraerJson(json.response);
     if (estructurado === undefined) {
       marcar('incompleto', 'pediste --esquema y la respuesta no trae un JSON válido: continúa con --conversacion pidiendo «responde solo con el JSON, sin texto alrededor».');
+    }
+  }
+  if (opciones.esquema && final.estado === 'ok' && estructurado && typeof estructurado === 'object') {
+    let req;
+    try {
+      req = JSON.parse(readFileSync(opciones.esquema, 'utf8')).required;
+    } catch {}
+    if (Array.isArray(req)) {
+      const faltan = req.filter((k) => !Object.hasOwn(estructurado, k));
+      if (faltan.length) {
+        marcar(
+          'incompleto',
+          `el JSON no trae las claves que pide el esquema: ${faltan.join(', ')}. Suele ser un resumen de su propio trabajo en vez del entregable: repite en --modo edicion pidiendo escribir resultado.json en la carpeta del encargo.`,
+        );
+      }
     }
   }
   const despues = fotoArchivos(cwd, extras);
