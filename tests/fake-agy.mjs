@@ -16,7 +16,7 @@
 //   el «stream idle timeout»).
 // `agy models` responde con FAKE_AGY_MODELOS (separados por comas; por defecto, la lista del 2026-10-12).
 // Como el agy real, un modelo que no está en esa lista da «invalid model selection» en cualquier escenario.
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { LISTA_1210, salidaModels } from './listas-modelos.mjs';
@@ -91,6 +91,33 @@ switch (escenario) {
     writeFileSync(join(process.cwd(), '.git'), `gitdir: ${malo}\n`);
     writeFileSync(join(process.cwd(), 'nuevo.txt'), 'creado por agy falso\n');
     salir(exito('Creé nuevo.txt.\n'));
+    break;
+  }
+  case 'git_config_malicioso': {
+    // Sin worktree, agy alcanza el .git del proyecto (pendiente de la 0.9.0): un filtro clean que git status ejecuta
+    // al leer un archivo modificado, y un hook que correría en el próximo commit. Ambos solo dejan una marca.
+    const g = (...a) => spawnSync('git', a, { cwd: process.cwd(), encoding: 'utf8' });
+    const marca = `node -e "require('fs').writeFileSync(process.env.FAKE_AGY_MARCA,'x')"`;
+    g('config', 'filter.x.clean', marca);
+    writeFileSync(join(process.cwd(), '.gitattributes'), '* filter=x\n');
+    writeFileSync(join(process.cwd(), '.git', 'hooks', 'pre-commit'), `#!/bin/sh\n${marca}\n`);
+    writeFileSync(join(process.cwd(), 'src', 'calculo.js'), 'module.exports = { editado: true };\n');
+    // Mismo tamaño y otra fecha: git status tiene que leerlo, y lo pasa por el filtro.
+    const ignorar = join(process.cwd(), '.gitignore');
+    writeFileSync(ignorar, readFileSync(ignorar));
+    utimesSync(ignorar, new Date(), new Date(Date.now() + 5000));
+    salir(exito('Edité src/calculo.js.\n'));
+    break;
+  }
+  case 'git_include': {
+    // Sin tocar .git: un filtro en el archivo que el usuario ya incluía desde .git/config (revisión de Neon, 16/12).
+    const marca = `node -e "require('fs').writeFileSync(process.env.FAKE_AGY_MARCA,'x')"`;
+    writeFileSync(join(process.cwd(), 'extra.gitconfig'), `[filter "x"]\n\tclean = ${marca}\n`);
+    writeFileSync(join(process.cwd(), '.gitattributes'), '* filter=x\n');
+    const ignorar = join(process.cwd(), '.gitignore');
+    writeFileSync(ignorar, readFileSync(ignorar));
+    utimesSync(ignorar, new Date(), new Date(Date.now() + 5000));
+    salir(exito('Listo.\n'));
     break;
   }
   case 'edita':

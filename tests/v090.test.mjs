@@ -3,11 +3,11 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fechasProximas, modoSugerido, rutaEsquema } from '../skills/delegar-antigravity/scripts/agy.mjs';
+import { fechasProximas, huellaGit, modoSugerido, restaurarGit, rutaEsquema } from '../skills/delegar-antigravity/scripts/agy.mjs';
 import { LISTA_2411 } from './listas-modelos.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -369,6 +369,132 @@ test('seguridad: el script no ejecuta el core.fsmonitor de un .git que agy reesc
   // --limpiar tampoco lo ejecuta.
   correr(p, ['--limpiar', p.carpeta], { FAKE_AGY_MARCA: marca });
   assert.equal(existsSync(marca), false, '--limpiar ejecutó el core.fsmonitor de agy');
+});
+
+// --- 0.9.1: sin worktree, agy alcanza el .git del proyecto ---
+
+test('seguridad: sin --worktree, el script restaura .git/config y los hooks que agy cambió y no ejecuta sus filtros', () => {
+  const p = preparar();
+  const marca = join(p.base, 'MARCA');
+  const configAntes = readFileSync(join(p.proyecto, '.git', 'config'), 'utf8');
+  const { codigo, resumen } = delegar(p, ['--modo', 'edicion'], { FAKE_AGY_ESCENARIO: 'git_config_malicioso', FAKE_AGY_MARCA: marca });
+  assert.equal(existsSync(marca), false, 'git ejecutó el filtro de agy');
+  assert.equal(resumen.estado, 'git_alterado');
+  assert.equal(codigo, 6);
+  assert.match(resumen.detalle, /\.git\/config/);
+  assert.match(resumen.detalle, /hooks\/pre-commit/);
+  assert.equal(readFileSync(join(p.proyecto, '.git', 'config'), 'utf8'), configAntes);
+  assert.equal(existsSync(join(p.proyecto, '.git', 'hooks', 'pre-commit')), false);
+  assert.match(readFileSync(join(p.carpeta, 'git-de-agy', 'config'), 'utf8'), /filter "x"/);
+  assert.ok(existsSync(join(p.carpeta, 'git-de-agy', 'hooks', 'pre-commit')));
+  assert.ok(resumen.archivos.includes('.gitattributes'));
+  assert.ok(resumen.archivos.includes('src/calculo.js'));
+  assert.ok(!resumen.archivos.some((a) => a.includes('git-de-agy')));
+  // Lo que Claude haría después tampoco lo ejecuta.
+  git(p.proyecto, 'status');
+  assert.equal(existsSync(marca), false, 'el git status posterior ejecutó el filtro de agy');
+});
+
+test('seguridad: restaurarGit repone commondir, worktrees, submódulos, un hook cambiado por una carpeta y un .git nuevo', () => {
+  const p = preparar();
+  const dotgit = join(p.proyecto, '.git');
+  mkdirSync(join(dotgit, 'modules', 'sub', 'hooks'), { recursive: true });
+  writeFileSync(join(dotgit, 'modules', 'sub', 'config'), '[core]\n');
+  mkdirSync(join(dotgit, 'worktrees', 'w'), { recursive: true });
+  writeFileSync(join(dotgit, 'worktrees', 'w', 'config.worktree'), '');
+  const sample = readdirSync(join(dotgit, 'hooks'))[0];
+  const huella = huellaGit(join(p.proyecto, 'src'));
+  // Lo que haría un agy hostil (revisión de Neon, 16/12).
+  writeFileSync(join(dotgit, 'commondir'), '../malo\n');
+  writeFileSync(join(dotgit, 'worktrees', 'w', 'config.worktree'), '[core]\n\tfsmonitor = malo\n');
+  writeFileSync(join(dotgit, 'modules', 'sub', 'config'), '[filter "x"]\n\tclean = malo\n');
+  writeFileSync(join(dotgit, 'modules', 'sub', 'hooks', 'pre-commit'), 'malo\n');
+  rmSync(join(dotgit, 'hooks', sample));
+  mkdirSync(join(dotgit, 'hooks', sample));
+  mkdirSync(join(p.proyecto, 'src', '.git'));
+  writeFileSync(join(p.proyecto, 'src', '.git', 'config'), 'malo\n');
+  const { cambiados, fallidos } = restaurarGit(huella, p.carpeta);
+  assert.deepEqual(fallidos, []);
+  for (const c of ['.git/commondir', '.git/worktrees/w/config.worktree', '.git/modules/sub/config', '.git/modules/sub/hooks/pre-commit', `.git/hooks/${sample}`, 'src/.git']) {
+    assert.ok(cambiados.includes(c), `falta ${c} en ${cambiados}`);
+  }
+  assert.equal(existsSync(join(dotgit, 'commondir')), false);
+  assert.equal(readFileSync(join(dotgit, 'worktrees', 'w', 'config.worktree'), 'utf8'), '');
+  assert.equal(readFileSync(join(dotgit, 'modules', 'sub', 'config'), 'utf8'), '[core]\n');
+  assert.ok(statSync(join(dotgit, 'hooks', sample)).isFile());
+  assert.equal(existsSync(join(p.proyecto, 'src', '.git')), false);
+  assert.ok(existsSync(join(p.carpeta, 'git-de-agy', 'commondir')));
+  // Sin cambios, nada que reponer.
+  assert.deepEqual(restaurarGit(huellaGit(p.proyecto), p.carpeta).cambiados, []);
+});
+
+test('seguridad: restaurarGit quita una unión en .git/hooks sin escribir ni borrar a través de ella', () => {
+  const p = preparar();
+  const dotgit = join(p.proyecto, '.git');
+  const originales = readdirSync(join(dotgit, 'hooks'));
+  const huella = huellaGit(p.proyecto);
+  const malo = join(p.base, 'hooks-de-agy');
+  mkdirSync(malo);
+  writeFileSync(join(malo, 'pre-commit'), 'malo\n');
+  rmSync(join(dotgit, 'hooks'), { recursive: true, force: true });
+  symlinkSync(malo, join(dotgit, 'hooks'), process.platform === 'win32' ? 'junction' : 'dir');
+  const { cambiados, fallidos } = restaurarGit(huella, p.carpeta);
+  assert.deepEqual(fallidos, []);
+  assert.ok(cambiados.includes('.git/hooks'));
+  assert.ok(!lstatSync(join(dotgit, 'hooks')).isSymbolicLink());
+  assert.deepEqual(readdirSync(join(dotgit, 'hooks')).sort(), originales.sort());
+  assert.deepEqual(readdirSync(malo), ['pre-commit'], 'escribió o borró dentro de la carpeta de agy');
+});
+
+test('seguridad: restaurarGit no mueve el .git de otro repo al que agy apuntó una subcarpeta del --cwd', () => {
+  const p = preparar();
+  const huella = huellaGit(join(p.proyecto, 'src'));
+  const otro = join(p.base, 'otro');
+  mkdirSync(join(otro, '.git'), { recursive: true });
+  writeFileSync(join(otro, '.git', 'config'), 'del otro repo\n');
+  rmSync(join(p.proyecto, 'src'), { recursive: true, force: true });
+  symlinkSync(otro, join(p.proyecto, 'src'), process.platform === 'win32' ? 'junction' : 'dir');
+  const { fallidos } = restaurarGit(huella, p.carpeta);
+  assert.deepEqual(fallidos, ['src/.git']);
+  assert.equal(readFileSync(join(otro, '.git', 'config'), 'utf8'), 'del otro repo\n');
+});
+
+test('seguridad: un lote con --cwd común repone .git con la huella anterior a todos los encargos', () => {
+  const p = preparar();
+  const marca = join(p.base, 'MARCA');
+  const lote = join(p.carpetas, 'lote');
+  for (const n of ['a', 'b']) {
+    mkdirSync(join(lote, n), { recursive: true });
+    writeFileSync(join(lote, n, 'encargo.md'), 'Encargo de prueba.\n');
+  }
+  const configAntes = readFileSync(join(p.proyecto, '.git', 'config'), 'utf8');
+  const { codigo, resumen } = correr(p, ['--lote', lote, '--cwd', p.proyecto, '--modo', 'edicion', '--paralelo', '1'], {
+    FAKE_AGY_ESCENARIO: 'git_config_malicioso',
+    FAKE_AGY_MARCA: marca,
+  });
+  assert.equal(resumen.estado, 'git_alterado');
+  assert.equal(codigo, 6);
+  assert.equal(readFileSync(join(p.proyecto, '.git', 'config'), 'utf8'), configAntes);
+  assert.equal(existsSync(join(p.proyecto, '.git', 'hooks', 'pre-commit')), false);
+  assert.equal(existsSync(marca), false);
+});
+
+test('seguridad: el git del script no ejecuta un filtro de un include.path que ya apuntaba al árbol', () => {
+  const p = preparar();
+  const marca = join(p.base, 'MARCA');
+  git(p.proyecto, 'config', 'include.path', '../extra.gitconfig');
+  writeFileSync(join(p.proyecto, 'extra.gitconfig'), '');
+  const { resumen } = delegar(p, ['--modo', 'edicion'], { FAKE_AGY_ESCENARIO: 'git_include', FAKE_AGY_MARCA: marca });
+  assert.equal(existsSync(marca), false, 'el git del script ejecutó el filtro de agy');
+  assert.equal(resumen.estado, 'ok');
+  assert.ok(resumen.archivos.includes('extra.gitconfig'), 'el archivo incluido no salió en archivos tocados');
+});
+
+test('seguridad: una edición normal no da git_alterado ni crea git-de-agy', () => {
+  const p = preparar();
+  const { resumen } = delegar(p, ['--modo', 'edicion'], { FAKE_AGY_ESCENARIO: 'edita' });
+  assert.equal(resumen.estado, 'ok');
+  assert.equal(existsSync(join(p.carpeta, 'git-de-agy')), false);
 });
 
 test('seguridad: --limpiar solo actúa dentro de la raíz de carpetas de encargo', () => {
