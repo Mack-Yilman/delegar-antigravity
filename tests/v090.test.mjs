@@ -370,3 +370,12 @@ test('seguridad: el script no ejecuta el core.fsmonitor de un .git que agy reesc
   correr(p, ['--limpiar', p.carpeta], { FAKE_AGY_MARCA: marca });
   assert.equal(existsSync(marca), false, '--limpiar ejecutó el core.fsmonitor de agy');
 });
+
+test('seguridad: --limpiar solo actúa dentro de la raíz de carpetas de encargo', () => {
+  const p = preparar();
+  const fuera = join(p.base, 'otro');
+  mkdirSync(fuera);
+  const r = spawnSync(process.execPath, [script, '--limpiar', fuera], { encoding: 'utf8', env: { ...process.env, ...p.env } });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /solo actúa dentro de/);
+});

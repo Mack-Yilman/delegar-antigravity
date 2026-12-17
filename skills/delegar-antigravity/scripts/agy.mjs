@@ -2325,6 +2325,8 @@ async function principal() {
   if (o.limpiar !== undefined) {
     const carpeta = rutaReal(o.limpiar);
     if (!existsSync(carpeta)) throw new Error(`no existe la carpeta: ${carpeta}`);
+    // Solo carpetas de encargo: un worktree legítimo del usuario llamado repo/ en otra ruta no se toca.
+    if (!dentroDe(rutaReal(raizCarpetas()), carpeta)) throw new Error(`--limpiar solo actúa dentro de ${raizCarpetas()}: ${carpeta} no es una carpeta de encargo`);
     const quitados = quitarWorktrees(carpeta);
     imprimir({ estado: 'limpio', detalle: quitados ? `${quitados} worktree${quitados === 1 ? '' : 's'} quitado${quitados === 1 ? '' : 's'}; los cambios.patch se quedan en sus carpetas.` : 'la carpeta no tenía worktree.' }, o.formato);
     return 0;
