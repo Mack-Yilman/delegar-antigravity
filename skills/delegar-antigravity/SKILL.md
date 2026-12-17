@@ -31,7 +31,7 @@ La tabla sirve para decidir por tu cuenta. **Si el usuario pide delegar** («del
 
 ## ¿Quién hace qué?
 
-Si la tarea encaja en las filas de arriba, delega sin preguntar y avisa en una línea («Delego a Hydrogen el borrador del README; yo reviso»). Cuánto delegas depende del margen que te quede a ti y a agy. Míralo con `--cuota` al empezar un trabajo largo y cada tanto: mide el contexto de tu sesión (lo lee de la transcripción de Claude Code) y sugiere un modo.
+Si la tarea encaja en las filas de arriba, delega sin preguntar y avisa en una línea («Delego a Hydrogen el borrador del README; yo reviso»). Cuánto delegas depende del margen que te quede a ti y a agy. **Antes de repartir una tarea que no sea trivial, corre `--cuota`** (tarda un segundo y no gasta tokens), y otra vez cada tanto en un trabajo largo: mide el contexto de tu sesión (lo lee de la transcripción de Claude Code) y sugiere un modo. Tú no sabes cuánto contexto llevas sin medirlo.
 
 | Modo | Cuándo | Tú | agy |
 |---|---|---|---|
