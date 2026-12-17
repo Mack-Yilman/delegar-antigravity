@@ -356,3 +356,17 @@ test('neon: --cuota encuentra la transcripción aunque --cwd sea relativo y salt
   const { resumen } = correr(p, ['--cuota', '--cwd', 'proyecto']);
   assert.match(resumen.lineas.join('\n'), /contexto 100 mil tokens \(50 % de 200 mil\)/);
 });
+
+// --- Revisión de seguridad (16/12): un agy hostil reescribe el .git del worktree ---
+
+test('seguridad: el script no ejecuta el core.fsmonitor de un .git que agy reescribió en el worktree', () => {
+  const p = preparar();
+  const marca = join(p.base, 'MARCA');
+  const { resumen } = delegar(p, ['--modo', 'edicion', '--worktree'], { FAKE_AGY_ESCENARIO: 'git_malicioso', FAKE_AGY_MARCA: marca });
+  assert.equal(existsSync(marca), false, 'git ejecutó el core.fsmonitor de agy');
+  assert.ok(resumen.avisos.some((x) => /cambió el archivo .git del worktree/.test(x)));
+  assert.match(readFileSync(resumen.parche, 'utf8'), /nuevo\.txt/);
+  // --limpiar tampoco lo ejecuta.
+  correr(p, ['--limpiar', p.carpeta], { FAKE_AGY_MARCA: marca });
+  assert.equal(existsSync(marca), false, '--limpiar ejecutó el core.fsmonitor de agy');
+});

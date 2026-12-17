@@ -1844,10 +1844,13 @@ export function prepararWorktree(cwd, carpeta) {
     const r = git(proyecto, ['worktree', 'add', '--detach', worktree, 'HEAD']);
     if (r.status !== 0) return { error: `no se pudo crear el worktree: ${(r.stderr || r.stdout).trim().slice(0, 300)}` };
   }
+  const admin = adminDesdeProyecto(proyecto, rutaReal(worktree));
+  if (!admin) return { error: `${worktree} no es un worktree de ${proyecto}: usa una carpeta de encargo nueva (--carpeta).` };
   // Los cambios sin confirmar del usuario no están en HEAD: agy no los ve y el parche no los trae.
   const sucio = git(proyecto, ['status', '--porcelain', '--untracked-files=no']).stdout.trim();
   return {
     worktree: rutaReal(worktree),
+    admin,
     proyecto,
     // Si --cwd era una subcarpeta del proyecto, agy trabaja en la misma subcarpeta del worktree.
     cwd: join(rutaReal(worktree), relative(proyecto, cwd)),
@@ -1855,10 +1858,41 @@ export function prepararWorktree(cwd, carpeta) {
   };
 }
 
+// La carpeta administrativa del worktree según el .git del proyecto, que agy no alcanza; nunca según el archivo .git
+// del worktree: agy puede reescribirlo para que apunte a un repo suyo con core.fsmonitor, y el git del script lo
+// ejecutaría fuera del sandbox con el acceso del usuario (revisión de seguridad, 16/12; reproducido en las pruebas).
+function adminDesdeProyecto(proyecto, worktree) {
+  const comun = git(proyecto, ['rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.trim();
+  const dir = join(comun, 'worktrees');
+  let nombres;
+  try {
+    nombres = readdirSync(dir);
+  } catch {
+    return null;
+  }
+  for (const n of nombres) {
+    try {
+      const destino = readFileSync(join(dir, n, 'gitdir'), 'utf8').trim();
+      if (relative(rutaReal(dirname(resolve(destino))), worktree) === '') return join(dir, n);
+    } catch {}
+  }
+  return null;
+}
+
+// Después de agy, todo git del script usa la carpeta administrativa real y no ejecuta core.fsmonitor (tampoco en el
+// modo normal, donde agy puede tocar .git/config del proyecto). Las variables valen para este proceso y sus hijos.
+function blindarGit(worktree) {
+  Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: 'false' });
+  if (worktree) Object.assign(process.env, { GIT_DIR: worktree.admin, GIT_WORK_TREE: worktree.worktree });
+  if (worktree && adminDeWorktree(worktree.worktree) !== worktree.admin) {
+    return 'agy cambió el archivo .git del worktree: el script lo ignoró y usó el registro del proyecto. Revisa el parche con cuidado y no corras git dentro del worktree.';
+  }
+}
+
 // Diff del worktree contra HEAD, con los archivos nuevos (add -N) y binarios. Lo aplica el orquestador.
 // Sin la configuración del usuario que cambie el formato (diff externo, sin prefijos) y en bytes: un archivo que no
 // es UTF-8 se corrompería al decodificarlo. El resumen sale de --numstat, que no depende del idioma de git.
-const DIFF_LIMPIO = ['-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'color.diff=never', 'diff', '--no-ext-diff', 'HEAD'];
+const DIFF_LIMPIO = ['-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'color.diff=never', 'diff', '--no-ext-diff', '--no-textconv', 'HEAD'];
 export function generarParche(worktree, carpeta) {
   git(worktree, ['add', '-A', '-N']);
   const archivo = join(carpeta, 'cambios.patch');
@@ -1901,7 +1935,7 @@ export function quitarWorktrees(carpeta) {
     const admin = adminDeWorktree(worktree);
     if (!admin) continue;
     rmSync(worktree, { recursive: true, force: true, maxRetries: 3 });
-    spawnSync('git', ['--git-dir', dirname(dirname(admin)), 'worktree', 'prune'], { windowsHide: true });
+    spawnSync('git', ['-c', 'core.fsmonitor=false', '--git-dir', dirname(dirname(admin)), 'worktree', 'prune'], { windowsHide: true });
     quitados++;
   }
   return quitados;
@@ -2357,7 +2391,7 @@ async function principal() {
   if (esquema && !existsSync(esquema)) return error(`no existe el esquema: ${esquema}`);
   // El proyecto real, aunque agy trabaje en un worktree: lo anota progreso.json para --limpiar-proyecto.
   const proyecto = cwd;
-  let worktree;
+  let worktree, avisoGit;
   if (o.worktree) {
     if (o.modo !== 'edicion') return error('--worktree necesita --modo edicion: en lectura o plan no hay nada que aislar.');
     // Con --seco no se crea nada: el comando se muestra con el proyecto como carpeta de trabajo.
@@ -2424,7 +2458,7 @@ async function principal() {
     pedido = resolverModelo(o.modelo, lista.modelos);
   }
   const avisos = () =>
-    [lista.aviso, avisoBusqueda, secretos.length && 'el espacio de trabajo tiene secretos y se permitió delegar igual', worktree?.aviso].filter(Boolean);
+    [lista.aviso, avisoBusqueda, secretos.length && 'el espacio de trabajo tiene secretos y se permitió delegar igual', worktree?.aviso, avisoGit].filter(Boolean);
   const sinModelo = (detalle) => {
     registrarIncidencia({ tipo: 'incidencia', proyecto: basename(proyecto), modo: o.modo, pedido: o.modelo, estado: 'modelo_invalido', detalle });
     imprimir({ estado: 'modelo_invalido', detalle, disponibles: lista.modelos ?? undefined, avisos: avisos() }, o.formato);
@@ -2553,6 +2587,7 @@ async function principal() {
     if (!['modelo_mudo', 'transitorio'].includes(final.estado)) break;
   }
   if (!final) return sinModelo('Ningún modelo de la cadena de respaldo está en agy models.');
+  avisoGit = blindarGit(worktree);
 
   const { json } = final;
   if (final.estado === 'cuota') {
