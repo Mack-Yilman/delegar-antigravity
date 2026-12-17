@@ -1593,7 +1593,6 @@ export function contextoDeClaude(cwd) {
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
-  const maximo = Number(process.env.DELEGAR_CONTEXTO_MAX) || 200000;
   const lineas = texto.split(/\r?\n/);
   for (let i = lineas.length - 1; i >= 0; i--) {
     const l = lineas[i].trim();
@@ -1607,6 +1606,9 @@ export function contextoDeClaude(cwd) {
     const u = paso?.message?.usage;
     if (!u || typeof u !== 'object') continue;
     const tokens = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+    // La transcripción no dice el tamaño de la ventana. Pasar de 200 mil sin compactar delata la de 1 M.
+    // shortcut: una sesión de 1 M con menos de 200 mil se mide contra 200 mil; DELEGAR_CONTEXTO_MAX la fija.
+    const maximo = Number(process.env.DELEGAR_CONTEXTO_MAX) || (tokens > 200000 ? 1000000 : 200000);
     return { tokens, maximo, pct: (tokens / maximo) * 100, fecha: elegido.mtimeMs };
   }
   return null;
@@ -1661,7 +1663,7 @@ export async function informeCuota(cwd) {
   const sesion = contextoDeClaude(cwd);
   if (sesion) {
     lineas.push(
-      `Claude Code (esta sesión): contexto ${Math.round(sesion.tokens / 1000)} mil tokens (${Math.round(sesion.pct)} % de ${Math.round(sesion.maximo / 1000)} mil)`,
+      `Claude Code (esta sesión): contexto ${Math.round(sesion.tokens / 1000)} mil tokens (${Math.round(sesion.pct)} % de ${sesion.maximo >= 1e6 ? `${sesion.maximo / 1e6} M` : `${Math.round(sesion.maximo / 1000)} mil`})`,
     );
   }
   const claude = leerUsoClaude();

@@ -154,6 +154,11 @@ test('cuota: lee el contexto de Claude de la transcripción más reciente del pr
   assert.match(texto, /Claude Code \(esta sesión\): contexto 120 mil tokens \(60 %/);
   assert.equal(resumen.modo, 'equilibrio');
   assert.match(texto, /modo sugerido: equilibrio/);
+  // Más de 200 mil sin compactar: la ventana es de 1 M.
+  writeFileSync(join(dir, 'actual.jsonl'), linea({ type: 'assistant', message: { usage: { input_tokens: 2, cache_read_input_tokens: 323000 } } }));
+  const grande = correr(p, ['--cuota', '--cwd', p.proyecto]).resumen;
+  assert.match(grande.lineas.join('\n'), /contexto 323 mil tokens \(32 % de 1 M\)/);
+  assert.equal(grande.modo, 'control');
   // Sin transcripción, no inventa un contexto.
   const q = preparar();
   const sin = correr(q, ['--cuota', '--cwd', q.proyecto]).resumen;
