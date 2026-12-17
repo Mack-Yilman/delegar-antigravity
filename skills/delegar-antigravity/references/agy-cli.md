@@ -97,6 +97,12 @@ Comprobado con agy 1.3.3 (2026-10-11 a 15), 1.4.12 (2026-10-31) y 1.5.16 (2026-1
 | agy genera imágenes con un subagente (`generate_image`, que acepta fotos de entrada), pero las guarda en `brain/<conversación>/` como JPG y luego responde que no tiene esa herramienta (2026-10-20) | El script las lista en `generados`; cópialas tú. Con fotos de personas reales altera el rostro aunque el prompt lo prohíba |
 | `duration_seconds` del JSON es tiempo activo del modelo, no de reloj | El script mide el reloj aparte |
 | Con el límite de salida, agy pide al modelo «continúa» y el último paso de la transcripción es el entregable limpio, pero `response` mezcla los dos | El script lo guarda en `respuesta-final.md` |
+| Con `--acceso sandbox`, agy no ve un `node_modules` enlazado con una unión de Windows (`mklink /J`) hacia fuera de su espacio de trabajo: `vitest` y `tsc` dieron `MODULE_NOT_FOUND` (pixel-forja, 02/12/2026) | Las pruebas las corre el orquestador en el repo real, o se autoriza el comando exacto con `--terminal` |
+| Un borrado recursivo de una carpeta que contiene una unión puede seguirla y vaciar la carpeta real (thoth, 25/11/2026) | Quita antes la unión con `[System.IO.Directory]::Delete(<unión>)` o usa `git worktree remove`, que es lo que hace `--limpiar` |
+| `npx` falla dentro del sandbox con `PSSecurityException` (encuesta, 15/12/2026) | `tsc` y `vitest` vía `npx` los corre el orquestador |
+| agy arranca en cada ejecución los servidores MCP de sus plugins (por ejemplo, el de RemNote abría la app en cada delegación, 26/11/2026) | Si uno tiene efectos al arrancar, se arregla en ese plugin |
+| Datos largos y exactos (un SVG de un QR de 2700 caracteres, IDs, hashes): Hydrogen High alteró un módulo del QR aunque se le pidió no cambiar un carácter (07/12/2026) | No se le dan a copiar; los pega un script del orquestador |
+| Con `--esquema`, Hydrogen Medium devolvió a veces `ok` con un JSON que era una autoevaluación del encargo y no el entregable (6 de 9, 09/12/2026) | Desde la 0.9.0 el script marca `incompleto` si faltan las claves `required`; para entregables largos funcionó mejor `--modo edicion` pidiendo escribir `resultado.json` en la carpeta del encargo (7 de 7) |
 
 ## Log y carpeta de cada conversación
 
@@ -108,3 +114,10 @@ Comprobado con agy 1.3.3 (2026-10-11 a 15), 1.4.12 (2026-10-31) y 1.5.16 (2026-1
 
   Los errores de los hooks de agy van a otro archivo, `~/.gemini/antigravity-cli/cli.log`. El script busca el log por el id de la conversación (variable `DELEGAR_AGY_HOME` para otra carpeta).
 - **`~/.gemini/antigravity-cli/brain/<id>/`:** lo que agy genera en esa conversación (imágenes, `plan.md`), más su transcripción interna en `.system_generated/`, que el script no lista.
+
+## Flags del script nuevos en la 0.9.0
+
+- `--worktree`: agy edita en un git worktree de `HEAD` dentro de la carpeta del encargo; requiere `--modo edicion` y un proyecto con git; deja `cambios.patch`.
+- `--limpiar <carpeta>`: quita el worktree y deja el parche.
+- `--limpiar-proyecto <ruta> [--si]`: lista las carpetas de encargo de un proyecto y las borra solo con `--si`.
+- `--mantenimiento [--si]`: limpia lo de agy con más de 30 días en `brain/` y `log/`, y los `hub_*.json` de procesos cerrados.

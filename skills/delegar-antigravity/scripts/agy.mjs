@@ -4,7 +4,7 @@
 //   node agy.mjs --encargo <archivo.md> [--modelo <alias|slug>] [--modo lectura|plan|edicion] [--cwd <proyecto>]
 //                [--acceso sandbox] [--terminal "<comando>"]... [--web <dominio>]...
 //                [--esfuerzo low|medium|high|xhigh|max] [--timeout <s>] [--sin-avance <s>] [--conversacion <id>]
-//                [--esquema <archivo.json>] [--add-dir <carpeta>]... [--respaldo] [--permitir-secretos]
+//                [--esquema <archivo.json>] [--add-dir <carpeta>]... [--respaldo] [--permitir-secretos] [--worktree]
 //                [--refrescar-modelos] [--max-respuesta <n>] [--formato texto|json] [--seco]
 //   node agy.mjs --estado <carpeta del encargo>   (cómo va una ejecución, sin gastar tokens)
 //   node agy.mjs --carpeta <tema>   (crea una carpeta de encargo nueva y única, e imprime su ruta)
@@ -14,6 +14,9 @@
 //   node agy.mjs --incidencias [--formato texto|json]
 //   node agy.mjs --cuota     (% real de la cuota de agy, consumo registrado y uso de Claude Code, sin gastar tokens)
 //   node agy.mjs --revisar   (¿hay que actualizar la skill? modelos nuevos, precios, retiros, versión de agy)
+//   node agy.mjs --limpiar <carpeta>   (quita el worktree de un encargo; el parche se queda)
+//   node agy.mjs --limpiar-proyecto <ruta> [--si]   (carpetas de encargo de un proyecto: lista, y con --si borra)
+//   node agy.mjs --mantenimiento [--si]   (lo de agy con más de 30 días: lista, y con --si borra)
 // Modelos: alias de gama (rapido-low, medio-medium… potente-high, maximo-high), orquestador, orquestador-maximo, de
 // familia (hydrogen-high, neon-high, carbon-high) o nombre exacto.
 // Datos propios (consumo.jsonl, cuota.json): ~/.delegar-antigravity (o DELEGAR_AGY_DATOS). Hub de Antigravity:
@@ -1440,11 +1443,11 @@ function rutaReal(ruta) {
 // solo cada ejecución que no termina en ok, y el orquestador agrega lecciones con --anotar; --incidencias las
 // resume para mejorar la skill. Nunca guarda el encargo ni la respuesta: pueden tener datos del usuario.
 
-export const VERSION = '0.8.1';
+export const VERSION = '0.9.0';
 // Para el protocolo de actualización (--revisar): fecha de esta versión, versión de agy con la que se probó y la
 // lista de `agy models` que conocía. Lo que se salga de esto es motivo para revisar la skill.
-export const FECHA_VERSION = '2026-11-26';
-export const AGY_PROBADA = '1.5.16';
+export const FECHA_VERSION = '2026-12-16';
+export const AGY_PROBADA = '1.5.32';
 export const MODELOS_CONOCIDOS = [
   'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-medium', 'gemini-4-neon-low',
   'gemini-4-carbon-medium', 'gemini-4-carbon-high', 'gemini-4-carbon-low',
@@ -2241,7 +2244,7 @@ async function principal() {
     const carpeta = rutaReal(o.limpiar);
     if (!existsSync(carpeta)) throw new Error(`no existe la carpeta: ${carpeta}`);
     const quitados = quitarWorktrees(carpeta);
-    imprimir({ estado: 'limpio', detalle: quitados ? `worktree quitado; el parche sigue en ${join(carpeta, 'cambios.patch')}` : 'la carpeta no tenía worktree.' }, o.formato);
+    imprimir({ estado: 'limpio', detalle: quitados ? `${quitados} worktree${quitados === 1 ? '' : 's'} quitado${quitados === 1 ? '' : 's'}; los cambios.patch se quedan en sus carpetas.` : 'la carpeta no tenía worktree.' }, o.formato);
     return 0;
   }
   if (o['limpiar-proyecto'] !== undefined) {

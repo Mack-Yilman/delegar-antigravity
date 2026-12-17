@@ -9,8 +9,9 @@ El agente actúa como orquestador:
 3. **Escribe el encargo** en un archivo fuera de tu repositorio, en una carpeta única que crea el script (así dos sesiones en paralelo nunca comparten carpeta). Por defecto, la plantilla le prohíbe a agy la terminal y la web, porque una sola petición denegada le deja la respuesta vacía.
 4. **Le da solo los accesos que hacen falta,** en cada llamada: agy trabaja como su subagente, le propone un plan y le pide permiso (ver [Terminal bajo control](#terminal-bajo-control)).
 5. **Ejecuta agy** con un script que devuelve un resumen de pocas líneas. La respuesta completa queda en un archivo.
-6. **Verifica** con el diff o las pruebas, corrige en la misma conversación si hace falta y te informa en pocas líneas.
+6. **Verifica** con el diff o las pruebas (para implementar, agy puede trabajar en un worktree aislado y el agente aplica su parche), corrige en la misma conversación si hace falta y te informa en pocas líneas.
 7. **Anota lo aprendido** en un registro central de incidencias, común a todos tus proyectos.
+8. **Limpia al terminar:** las carpetas de encargo y los worktrees de cada proyecto, y lo que agy acumula, siempre con tu confirmación.
 
 ```text
 estado: ok
@@ -21,6 +22,18 @@ archivos tocados: src/almacen.js, src/clientes.js, src/envios.js, src/facturas.j
 respuesta (completa en …/respuesta.md):
 Renombré obtenerDato a leerDato en la definición, la exportación y las llamadas de los 6 archivos.
 ```
+
+## Quién hace qué
+
+Según cuánto margen queda en tu sesión de Claude Code y en la cuota de Gemini, el agente reparte el trabajo sin preguntar y avisa en una línea. Puedes forzar el modo diciendo «toma el control» o «ahorra tokens».
+
+| Modo | Cuándo | Reparto |
+|---|---|---|
+| Control | Contexto de Claude < 50 %, o cuota de Gemini > 80 % | Claude hace lo delicado; delega solo lo grande y mecánico |
+| Equilibrio | Contexto de Claude entre 50 % y 75 % | Claude especifica, escribe pruebas y verifica; agy implementa en un worktree, redacta borradores y revisa |
+| Ahorro | Contexto de Claude > 75 % o ventana de 5 h de Claude > 80 % | agy hace casi todo; Claude lee solo resúmenes, diffs y pruebas |
+
+El agente siempre se queda con las decisiones contigo, los permisos, los datos sensibles, git y la verificación final.
 
 ## Terminal bajo control
 
@@ -95,6 +108,14 @@ El script también se puede usar directamente:
 # Crea una carpeta de encargo única e imprime su ruta; escribe ahí encargo.md
 node skills/delegar-antigravity/scripts/agy.mjs --carpeta resumen-src
 node skills/delegar-antigravity/scripts/agy.mjs --encargo <carpeta>/encargo.md --cwd <proyecto> --modelo medio-medium --modo lectura --respaldo
+# Implementa en un git worktree aislado dentro de la carpeta del encargo, con sandbox
+node skills/delegar-antigravity/scripts/agy.mjs --encargo <carpeta>/encargo.md --cwd <proyecto> --modo edicion --worktree --acceso sandbox
+# Quita el worktree de una carpeta de encargo tras aplicar el parche
+node skills/delegar-antigravity/scripts/agy.mjs --limpiar <carpeta>
+# Lista las carpetas de encargo de un proyecto (agrega --si para borrarlas)
+node skills/delegar-antigravity/scripts/agy.mjs --limpiar-proyecto <ruta>
+# Lista lo que agy acumula con más de 30 días (agrega --si para borrarlo)
+node skills/delegar-antigravity/scripts/agy.mjs --mantenimiento
 ```
 
 **Qué modelo pedir.** Se pide por gama y nivel de esfuerzo, y el script elige el mejor modelo que haya hoy:

@@ -29,7 +29,27 @@ Delegar ahorra cuando lo que agy va a leer o escribir es mucho mayor que lo que 
 
 La tabla sirve para decidir por tu cuenta. **Si el usuario pide delegar** («delega esto», «usa agy»), delega aunque la tarea sea pequeña o dependa de la conversación: él decidió gastar la cuota de Antigravity en lugar de la tuya. Como mucho, coméntale en una línea que habría salido más barato hacerlo tú. Las dos últimas filas son la excepción: datos sensibles y acciones que requieren autorización.
 
-Si el usuario no pidió delegar y la tarea encaja en las filas de arriba, propónlo en una línea («Esto es grande y mecánico; ¿lo delego a Antigravity con Hydrogen?») y espera su respuesta.
+## ¿Quién hace qué?
+
+Si la tarea encaja en las filas de arriba, delega sin preguntar y avisa en una línea («Delego a Hydrogen el borrador del README; yo reviso»). Cuánto delegas depende del margen que te quede a ti y a agy. Míralo con `--cuota` al empezar un trabajo largo y cada tanto: mide el contexto de tu sesión (lo lee de la transcripción de Claude Code) y sugiere un modo.
+
+| Modo | Cuándo | Tú | agy |
+|---|---|---|---|
+| Control | Tu contexto está por debajo del 50 %, o el usuario dice «toma el control» | Diseño, pruebas, código delicado e integración | Solo lo grande y mecánico, lecturas amplias y segundas opiniones |
+| Equilibrio | Tu contexto está entre el 50 y el 75 % | Especificas, escribes las pruebas primero, verificas y haces git | Implementa en un worktree, redacta borradores (README, CHANGELOG) y revisa |
+| Ahorro | Tu contexto pasa del 75 %, tu ventana de 5 h pasa del 80 % o el usuario dice «ahorra tokens» | Encargos cortos; lees solo el resumen, el `git diff --stat` y las pruebas | Casi todo, también investigar y leer por ti |
+
+- **Si la ventana de 5 h de Gemini pasa el 80 %, vuelve al modo control:** delegar más agotaría la cuota de agy.
+- **Siempre son tuyos,** en cualquier modo: las decisiones con el usuario, los permisos, los datos sensibles, git, push y deploy, y la verificación final.
+- Sin transcripción legible, `--cuota` no da tu contexto: decide por lo larga que va la conversación.
+
+**Reparto probado en varios proyectos:**
+
+- **Pruebas primero:** escribes las pruebas (agy no las ve hasta implementar) y agy implementa contra ellas en un worktree (`medio-high`).
+- **Neon revisa** el diseño antes de codificar y el diff completo al final (`potente-medium` o `potente-high`, en modo lectura).
+- **Al integrar,** revisa las constantes de dominio que trae su código (valores, umbrales, nombres) contra el proyecto: agy inventó valores y sus pruebas los fijaban.
+- **Datos largos y exactos** (un SVG, IDs, hashes) no se le dan a copiar: los pega un script tuyo. Hydrogen alteró un QR aunque se le pidió no cambiar un carácter.
+- **Un CHANGELOG o un README corto** escríbelo tú si el encargo cuesta más que el texto.
 
 **Datos sensibles, aunque el usuario pida usar agy.** agy puede leer **cualquier** archivo de su espacio de trabajo (la carpeta `--cwd` y cada `--add-dir`), aunque el encargo se lo prohíba. Antes de ejecutar, mira qué hay ahí, no solo los archivos del encargo. Si hay datos de pacientes o datos personales (nombres con DNI, diagnósticos, historias clínicas), no ejecutes todavía: dile qué datos son, que saldrán a los servidores de Google, y pregunta si quiere enviarlos igual, anonimizarlos antes o que lo hagas tú. Que el usuario diga «usa agy» no basta: quizá no sabe qué contiene el archivo. Tampoco decidas por tu cuenta que los datos son ficticios o de prueba: pregúntalo.
 
@@ -166,7 +186,8 @@ node <carpeta de esta skill>/scripts/agy.mjs --encargo <carpeta>/encargo.md --cw
 - `--respaldo` reintenta una vez un fallo pasajero de la plataforma y cambia a otro modelo Gemini si el modelo ya no existe o si se quedó mudo. Ante un error de cuota no cambia: la cuota es la misma para todos los Gemini. Úsalo salvo que el usuario haya pedido un modelo concreto.
 - `--sin-avance <s>` y `--timeout <s>`: normalmente no los pongas (ver «Tareas largas»).
 - `--esfuerzo low|medium|high|xhigh|max` reemplaza el nivel que trae el nombre del modelo (`xhigh` y `max`, solo si el usuario los pide).
-- `--esquema <archivo.json>` pide una respuesta estructurada: el JSON queda en `respuesta.json`, aunque agy lo haya escrito dentro del texto. Si no trae un JSON válido, el estado es `incompleto`.
+- `--worktree` (con `--modo edicion` y un proyecto con git): agy trabaja en un git worktree de HEAD dentro de la carpeta del encargo, no en el proyecto. Ver «Modo implementador».
+- `--esquema <archivo.json>` pide una respuesta estructurada (un nombre relativo se busca en la carpeta del encargo): el JSON queda en `respuesta.json`, aunque agy lo haya escrito dentro del texto. Si no trae un JSON válido o le faltan las claves `required` del esquema, el estado es `incompleto`. Para un entregable largo, pide mejor en `--modo edicion` que escriba `resultado.json` en la carpeta del encargo: con `--esquema`, Hydrogen devolvió a veces una autoevaluación del encargo en lugar de los textos.
 - `--add-dir <carpeta>` da acceso a otra carpeta y `--seco` muestra el comando sin ejecutarlo.
 
 El script cierra la entrada estándar, guarda la salida en archivos, corta el proceso si se pasa del tiempo y nunca usa `--dangerously-skip-permissions`. También lee el log de agy de esa ejecución, donde quedan los reintentos internos que no salen en stderr. Cada ejecución agrega una línea a `historial.jsonl` en la carpeta del encargo (modelo, estado, tiempo, tokens, el texto de error de agy y esos reintentos): consúltalo si un fallo no se entiende, porque `agy-errores.txt` se sobrescribe en cada intento.
@@ -194,11 +215,23 @@ node <carpeta de esta skill>/scripts/agy.mjs --lote <carpeta> --modelo medio-med
 
 Corre hasta 5 a la vez, cada uno en su subcarpeta como espacio de trabajo (o en el `--cwd` común que pases) y con las mismas protecciones. Devuelve solo una tabla con el estado de cada uno y deja en cada subcarpeta su `respuesta.md` y su `resumen.json`. Un `--esquema` relativo se busca dentro de cada subcarpeta. Sale con 2 si alguno no terminó en `ok`: lee el `resumen.json` de ese y sigue la tabla de estados. Con un `--cwd` común, cada encargo de edición debe tocar archivos distintos.
 
+**Modo implementador (`--worktree`).** Para que agy implemente algo con libertad sin tocar el proyecto:
+
+```bash
+node <carpeta de esta skill>/scripts/agy.mjs --encargo <carpeta>/encargo.md --cwd <proyecto> --modelo medio-high --modo edicion --worktree --acceso sandbox --respaldo
+```
+
+- El script crea un git worktree de HEAD en `<carpeta>/repo` y agy trabaja ahí. Los `.env` y los archivos ignorados no se copian, así que no hace falta apartar secretos. Tampoco hay `node_modules`: las pruebas las corres tú después de aplicar el parche.
+- El resumen trae `parche` (`cambios.patch`: archivos, líneas sumadas y quitadas). Revísalo, aplícalo en el proyecto con `git apply --3way <parche>`, corre las pruebas y luego quita el worktree con `--limpiar <carpeta>` (el parche se queda).
+- Para corregir, continúa con `--conversacion <id> --worktree` en la misma carpeta: reutiliza el worktree, y el parche nuevo trae todo lo hecho contra HEAD.
+- agy trabaja sobre HEAD: si el resumen avisa de cambios sin confirmar, no los vio. Aplica con `--3way` y revisa los conflictos.
+- En un lote con un `--cwd` común, `--worktree` da a cada encargo su propio worktree: varios encargos pueden tocar el mismo archivo sin pisarse, y tú aplicas los parches uno tras otro.
+
 **Para saber qué tocó agy,** el script compara los archivos antes y después. Con git, mira los archivos con cambios y los ignorados (como `CLAUDE.md` o `.env`). Sin git, compara las fechas de modificación de todo el árbol, y entonces también ve lo que cambie otro proceso, tú incluido. También vigila la carpeta del encargo y las de `--add-dir`, salvo `encargo.md` y `correccion.md`, que escribes tú. Por eso, delega en un proyecto con git, y no edites tú los archivos del proyecto mientras agy trabaja.
 
 En paralelo sobre el mismo proyecto, cada encargo de edición debe tocar archivos distintos, y las tareas de lectura pueden ver cambios a medio hacer de las otras. La lista de «archivos tocados» puede incluir cambios de otro encargo simultáneo: verifica con el diff.
 
-Si vas a editar un repositorio con cambios sin confirmar, pide al usuario que los confirme o trabaja en una rama o una copia: así el diff de agy queda aislado y se puede deshacer.
+Si vas a editar un repositorio con cambios sin confirmar, usa `--worktree`, pide al usuario que los confirme o trabaja en una rama: así el diff de agy queda aislado y se puede deshacer.
 
 ### 3. Revisar barato
 
@@ -252,9 +285,23 @@ el renombrado en 14 archivos.
 Verifiqué el diff (14 archivos, solo renombres) y las pruebas pasan.
 ```
 
-Si copiaste documentos del usuario a la carpeta del encargo (secciones de un texto, código de otro proyecto), esa copia queda en el directorio temporal. Al terminar, ofrece borrar la carpeta.
+### 6. Limpiar al terminar
 
-### 6. Anotar lo aprendido
+Cada encargo deja una carpeta en el directorio temporal (con las copias de documentos que hayas puesto ahí) y, con `--worktree`, una copia del proyecto. Limpia sin saturar nada, y siempre con el sí del usuario:
+
+1. **Tras aplicar cada parche:** `--limpiar <carpeta>` quita el worktree (y su registro en el `.git` del proyecto) y deja el parche. No pide confirmación: no borra nada que no esté en el parche.
+2. **Al cerrar el trabajo en un proyecto** (la tarea entregada, el PR abierto o el deploy hecho):
+
+   ```bash
+   node <carpeta de esta skill>/scripts/agy.mjs --limpiar-proyecto <proyecto>
+   ```
+
+   Lista sus carpetas de encargo con tamaño y fecha. Muéstraselas al usuario en pocas líneas y, si acepta, repite con `--si`. Nunca toca las de otros proyectos, las que no dicen de qué proyecto son, `modelos.json` ni `calibracion/`.
+3. **Cuando `--revisar` lo avise** (carpetas de más de 14 días, worktrees sin limpiar o un `brain/` de agy de más de 1 GB): `--mantenimiento` lista lo que agy acumuló con más de 30 días (conversaciones en `brain/`, `log/` y los `hub_*.json` de procesos cerrados). Muéstraselo al usuario y, si acepta, repite con `--si`. Nunca toca las conversaciones recientes, `settings.json`, `config/` ni los plugins.
+
+No borres a mano con `rm -rf` lo que estos comandos pueden borrar: siguen uniones y enlaces con cuidado, y no tocan lo de otros proyectos.
+
+### 7. Anotar lo aprendido
 
 El script anota solo, en un registro central fuera de los proyectos (`~/.delegar-antigravity/incidencias.jsonl`), cada ejecución que no termina en `ok`: estado, modelo, acciones denegadas y el texto de error de agy. Nunca guarda el encargo ni la respuesta. Tú solo agregas la causa cuando la descubres y no es obvia, en una línea, sin datos del usuario:
 
@@ -272,7 +319,7 @@ Para algo que haya que construir y probar, trabaja por turnos en la misma conver
 
 1. **Plan.** `--modo plan`: agy lee, propone pasos y escribe una línea `PERMISO: <comando> — <por qué>` por cada acceso que necesitará. El resumen los lista en `permisos_pedidos`.
 2. **Revisa.** Corrige el plan con `correccion.md` si hace falta y decide los accesos con la tabla de abajo.
-3. **Ejecución.** `--conversacion <id> --modo edicion --acceso sandbox`.
+3. **Ejecución.** `--conversacion <id> --modo edicion --acceso sandbox`, con `--worktree` si va a tocar varios archivos o el proyecto tiene cambios sin confirmar.
 4. **Pedidos.** Si responde `pide_permiso`, decide y continúa. Cada llamada da solo los accesos que traiga: los de la anterior ya no valen.
 5. **Verifica.** Mira `comandos` en el resumen (salen de la transcripción de agy, no de lo que dice), revisa el diff y corre tú las pruebas finales.
 
