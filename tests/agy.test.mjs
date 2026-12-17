@@ -919,7 +919,7 @@ test('0.8.0: motivos para revisar la skill', () => {
     modelos: [...LISTA_2411.filter((m) => m !== 'gemini-4-neon-low'), 'gemini-5-boron-high'],
     etiquetas: { 'gemini-4-neon-high': { retiro: '2027-01-15' } },
     versionAgy: '1.6.0',
-    dia: '2027-01-02',
+    dia: '2027-02-01',
   }).join('\n');
   assert.match(motivos, /modelos nuevos en agy: gemini-5-boron-high/);
   assert.match(motivos, /ya no están en agy: gemini-4-neon-low/);

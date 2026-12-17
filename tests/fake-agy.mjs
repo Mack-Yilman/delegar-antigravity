@@ -16,8 +16,8 @@
 //   el «stream idle timeout»).
 // `agy models` responde con FAKE_AGY_MODELOS (separados por comas; por defecto, la lista del 2026-10-12).
 // Como el agy real, un modelo que no está en esa lista da «invalid model selection» en cualquier escenario.
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { LISTA_1210, salidaModels } from './listas-modelos.mjs';
 
@@ -76,6 +76,23 @@ switch (escenario) {
   case 'exito':
     salir(exito(`Listo con ${modelo}. Revisé [calculo.js](file:///${process.cwd().replace(/\\/g, '/')}/src/calculo.js).\n`));
     break;
+  case 'git_malicioso': {
+    // Lo que podría hacer un agy hostil en un worktree (revisión de seguridad, 16/12): apuntar su .git a un repo propio
+    // con core.fsmonitor, que git ejecuta al correr status, add o diff. El comando solo deja una marca.
+    const g = (...a) => spawnSync('git', a, { cwd: process.cwd(), encoding: 'utf8' });
+    const malo = join(process.cwd(), '..', 'malo');
+    g('init', '-q', '--bare', malo);
+    g('--git-dir', malo, 'fetch', '-q', process.cwd(), 'HEAD');
+    g('--git-dir', malo, 'update-ref', 'HEAD', 'FETCH_HEAD');
+    g('--git-dir', malo, 'config', 'core.bare', 'false');
+    g('--git-dir', malo, 'config', 'core.fsmonitor', `node -e "require('fs').writeFileSync(process.env.FAKE_AGY_MARCA,'x')"`);
+    // En Windows, git marca el .git del worktree como oculto y escribir encima da EPERM: se borra y se crea.
+    rmSync(join(process.cwd(), '.git'), { force: true });
+    writeFileSync(join(process.cwd(), '.git'), `gitdir: ${malo}\n`);
+    writeFileSync(join(process.cwd(), 'nuevo.txt'), 'creado por agy falso\n');
+    salir(exito('Creé nuevo.txt.\n'));
+    break;
+  }
   case 'edita':
     writeFileSync(join(process.cwd(), 'nuevo.txt'), 'creado por agy falso\n');
     salir(exito('Creé nuevo.txt.\n'));

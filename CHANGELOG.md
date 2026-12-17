@@ -1,5 +1,17 @@
 # Historial de versiones
 
+## 0.9.0 — 2026-12-16
+
+agy pasa a trabajar como implementador aislado en un git worktree, la skill reparte el trabajo según la cuota de Claude Code y de Gemini, y suma comandos de limpieza y mantenimiento.
+
+- **Modo implementador (`--worktree`):** agy edita en un git worktree de HEAD dentro de la carpeta del encargo, con el sandbox si se pide; el proyecto no cambia y el resumen trae `cambios.patch` (archivos, líneas sumadas y quitadas) para que el orquestador lo revise y lo aplique con `git apply --3way`. Los `.env` y los archivos ignorados no se copian, así que no hace falta apartar secretos a mano, y en un lote (`--lote --worktree` con `--cwd` común) cada encargo tiene su worktree y no chocan. Avisa si el proyecto tenía cambios sin confirmar (agy trabaja sobre HEAD).
+- **Quién hace qué:** la skill reparte el trabajo según el margen de cada uno. `--cuota` mide ahora el contexto de la sesión de Claude Code (lo lee de su transcripción, sin statusline) y sugiere un modo: control (Claude hace lo delicado y delega solo lo grande y mecánico), equilibrio (Claude especifica, escribe las pruebas y verifica; agy implementa en un worktree, redacta borradores y revisa) o ahorro (agy hace casi todo y Claude lee solo resúmenes, diffs y pruebas). Si la cuota de Gemini pasa el 80 %, vuelve al modo control. Dentro de esas reglas, el orquestador delega sin preguntar y avisa en una línea.
+- **Limpieza:** `--limpiar <carpeta>` quita el worktree tras aplicar el parche; `--limpiar-proyecto <ruta>` lista las carpetas de encargo de un proyecto y solo con `--si` las borra (nunca las de otros proyectos ni `modelos.json`); `--mantenimiento` lista lo que agy acumula con más de 30 días (`brain/`, `log/` y los `hub_*.json` de procesos cerrados) y solo con `--si` lo borra. `--revisar` avisa de carpetas de más de 14 días, worktrees sin limpiar y un `brain/` de más de 1 GB.
+- **`--esquema`:** un esquema relativo se busca en la carpeta del encargo también en una llamada suelta (daba error en 2 s), si no existe se avisa antes de lanzar agy, y si el JSON no trae las claves `required` el estado es `incompleto` (Hydrogen devolvió una autoevaluación en lugar del entregable en 6 de 9 encargos).
+- **Precios:** una familia ya retirada (3.8 Flash) deja de anunciar sus cambios de precio.
+- **Seguridad:** después de cada ejecución, el git del script no ejecuta `core.fsmonitor` y, con `--worktree`, usa el registro del worktree que guarda el proyecto, no el archivo `.git` del worktree: agy podía reescribirlo para que git ejecutara un comando suyo fuera del sandbox (reproducido en las pruebas). Si agy lo toca, el resumen lo avisa. `--limpiar` solo actúa dentro de la carpeta de encargos y nunca borra un repositorio normal; `--limpiar-proyecto` no borra un encargo que sigue corriendo, y `--mantenimiento` conserva lo que no puede leer.
+- **Trampas nuevas** en `references/agy-cli.md`: `node_modules` enlazado en el sandbox, `npx` en el sandbox, MCP de plugins que arrancan en cada ejecución, datos largos que no se dan a copiar.
+
 ## 0.8.1 — 2026-11-26
 
 - **agy corre marcado como subagente:** el script le pasa `THOTH_SUBAGENTE=delegar-antigravity` en su entorno. Los hooks que hablan con el usuario (como [Thoth](https://github.com/Mack-Yilman/thoth) 0.3.0, que lleva preguntas y avisos a Telegram) lo detectan y se quedan callados: agy le pide todo a su orquestador, que decide y, si hace falta, le pregunta al usuario. Se comprobó que los hooks de agy heredan el entorno del proceso.
