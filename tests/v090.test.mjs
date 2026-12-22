@@ -184,12 +184,7 @@ test('worktree: agy edita en una copia aislada, el resumen trae cambios.patch y 
   assert.equal(git(p.proyecto, 'apply', '--check', resumen.parche).status, 0);
 });
 
-test('worktree: necesita --modo edicion y un proyecto con git', () => {
-  const p = preparar();
-  const lectura = delegar(p, ['--worktree']);
-  assert.equal(lectura.resumen.estado, 'error');
-  assert.match(lectura.resumen.detalle, /--modo edicion/);
-  assert.equal(lectura.llamadas.length, 0);
+test('worktree: necesita un proyecto con git', () => {
   const q = preparar({ conGit: false });
   const sinGit = delegar(q, ['--modo', 'edicion', '--worktree']);
   assert.equal(sinGit.resumen.estado, 'error');
@@ -504,4 +499,95 @@ test('seguridad: --limpiar solo actúa dentro de la raíz de carpetas de encargo
   const r = spawnSync(process.execPath, [script, '--limpiar', fuera], { encoding: 'utf8', env: { ...process.env, ...p.env } });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /solo actúa dentro de/);
+});
+
+// --- 0.10.0: worktrees de otros encargos, --worktree en lectura y aviso de paralelo ---
+
+test('0.10.0: el worktree que otro encargo crea mientras agy trabaja no da git_alterado ni se borra', () => {
+  for (const modo of [['--modo', 'edicion', '--worktree'], ['--modo', 'edicion']]) {
+    const p = preparar();
+    const otro = join(p.base, 'otro-encargo', 'repo');
+    const { resumen } = delegar(p, modo, { FAKE_AGY_ESCENARIO: 'otro_worktree', FAKE_AGY_OTRO: otro });
+    assert.equal(resumen.estado, 'ok', `${modo.join(' ')}: ${resumen.detalle}`);
+    assert.equal(existsSync(join(p.carpeta, 'git-de-agy')), false);
+    // El otro worktree sigue sano: git lo reconoce.
+    assert.equal(git(otro, 'rev-parse', '--is-inside-work-tree').stdout.trim(), 'true', modo.join(' '));
+  }
+});
+
+test('0.10.0: restaurarGit no repone un worktree ajeno que se quitó, pero sí lo raro de uno nuevo o de uno existente', () => {
+  const p = preparar();
+  const dotgit = join(p.proyecto, '.git');
+  const viejo = join(p.base, 'viejo');
+  git(p.proyecto, 'worktree', 'add', '-q', '--detach', viejo, 'HEAD');
+  const [admin] = readdirSync(join(dotgit, 'worktrees'));
+  writeFileSync(join(dotgit, 'worktrees', admin, 'config.worktree'), '');
+  const huella = huellaGit(p.proyecto);
+  // Otro encargo terminó y quitó su worktree: no se vuelve a crear.
+  rmSync(join(dotgit, 'worktrees', admin), { recursive: true, force: true });
+  // Uno nuevo normal (solo commondir ../..) es de otro encargo; uno con commondir raro o con config.worktree, no.
+  for (const [n, archivos] of [
+    ['normal', { commondir: '../..\n' }],
+    ['raro', { commondir: '../../../malo\n' }],
+    ['config', { commondir: '../..\n', 'config.worktree': '[core]\n\tfsmonitor = malo\n' }],
+  ]) {
+    mkdirSync(join(dotgit, 'worktrees', n), { recursive: true });
+    for (const [a, t] of Object.entries(archivos)) writeFileSync(join(dotgit, 'worktrees', n, a), t);
+  }
+  const { cambiados, fallidos } = restaurarGit(huella, p.carpeta);
+  assert.deepEqual(fallidos, []);
+  assert.equal(existsSync(join(dotgit, 'worktrees', admin)), false, 'repuso un worktree ajeno ya quitado');
+  assert.ok(existsSync(join(dotgit, 'worktrees', 'normal', 'commondir')), 'borró el worktree de otro encargo');
+  assert.ok(!cambiados.some((c) => c.includes('/normal/') || c.includes(`/${admin}/`)), cambiados.join(', '));
+  assert.ok(cambiados.includes('.git/worktrees/raro/commondir'), cambiados.join(', '));
+  assert.ok(cambiados.includes('.git/worktrees/config/config.worktree'), cambiados.join(', '));
+  assert.equal(existsSync(join(dotgit, 'worktrees', 'raro', 'commondir')), false);
+});
+
+test('0.10.0: restaurarGit sigue reponiendo lo que cambia dentro de un worktree que ya existía', () => {
+  const p = preparar();
+  const dotgit = join(p.proyecto, '.git');
+  git(p.proyecto, 'worktree', 'add', '-q', '--detach', join(p.base, 'w'), 'HEAD');
+  const [admin] = readdirSync(join(dotgit, 'worktrees'));
+  const huella = huellaGit(p.proyecto);
+  writeFileSync(join(dotgit, 'worktrees', admin, 'commondir'), '../../../malo\n');
+  const { cambiados } = restaurarGit(huella, p.carpeta);
+  assert.deepEqual(cambiados, [`.git/worktrees/${admin}/commondir`]);
+  assert.equal(readFileSync(join(dotgit, 'worktrees', admin, 'commondir'), 'utf8').trim(), '../..');
+});
+
+test('0.10.0: --worktree en lectura evita el bloqueo por secretos, no deja parche y quita el worktree', () => {
+  const p = preparar({ conEnv: true });
+  const sin = delegar(p, ['--modo', 'lectura']);
+  assert.equal(sin.resumen.estado, 'secretos');
+  assert.match(sin.resumen.detalle, /--worktree/);
+  const { resumen, llamadas } = delegar(p, ['--modo', 'lectura', '--worktree']);
+  assert.equal(resumen.estado, 'ok', resumen.detalle);
+  assert.equal(llamadas.length, 1);
+  assert.equal(resumen.parche, undefined);
+  assert.equal(resumen.worktree_quitado, true);
+  assert.equal(existsSync(join(p.carpeta, 'repo')), false);
+  assert.equal(git(p.proyecto, 'worktree', 'list', '--porcelain').stdout.match(/^worktree /gm).length, 1);
+});
+
+test('0.10.0: --worktree en lectura con una edición de agy da edito_en_lectura y deja el worktree para revisar', () => {
+  const p = preparar();
+  const { resumen } = delegar(p, ['--modo', 'lectura', '--worktree'], { FAKE_AGY_ESCENARIO: 'edita' });
+  assert.equal(resumen.estado, 'edito_en_lectura');
+  assert.equal(resumen.parche, undefined);
+  assert.ok(existsSync(join(p.carpeta, 'repo', 'nuevo.txt')));
+  assert.equal(existsSync(join(p.proyecto, 'nuevo.txt')), false);
+});
+
+test('0.10.0: avisa si otro encargo vivo corre sobre el mismo proyecto', () => {
+  const p = preparar();
+  const otra = join(p.carpetas, '20261216-1159-otra');
+  mkdirSync(otra);
+  writeFileSync(join(otra, 'progreso.json'), JSON.stringify({ estado: 'trabajando', pid: process.pid, cwd: p.proyecto }));
+  const { resumen } = delegar(p, ['--modo', 'lectura']);
+  assert.equal(resumen.estado, 'ok');
+  assert.match((resumen.avisos ?? []).join('\n'), /otro encargo corre sobre este proyecto .*20261216-1159-otra.*--lote/);
+  // Terminado (o con su proceso muerto), ya no avisa.
+  writeFileSync(join(otra, 'progreso.json'), JSON.stringify({ estado: 'ok', pid: process.pid, cwd: p.proyecto }));
+  assert.doesNotMatch((delegar(p, ['--modo', 'lectura']).resumen.avisos ?? []).join('\n'), /otro encargo/);
 });

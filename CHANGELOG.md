@@ -1,5 +1,17 @@
 # Historial de versiones
 
+## 0.10.0 — 2026-12-21
+
+Gemini Helium por defecto y correcciones del uso real desde la 0.9.1.
+
+- **Helium, la nueva gama media y rápida:** Google lanzó Gemini Helium el 18/12/2026 como sucesor de Hydrogen, al mismo precio (1,5/7,5 USD por millón) y con más de un 40 % menos de tokens de salida. Es el primer modelo sin número de versión (`gemini-helium-high`) y la skill no lo reconocía: ahora un nombre sin versión cuenta como el más nuevo, y `rapido-*`, `medio-*` y el modelo por defecto (`medio-medium`) resuelven a Helium. `helium-*` es su alias de familia.
+- **Hydrogen como respaldo:** sigue disponible (Google no anunció su retiro) por su alias `hydrogen-*`, y con `--respaldo` es lo primero que se prueba si Helium falla, en el mismo nivel. Cuando Google lo retire, sale de la cadena solo.
+- **Costo estimado corregido:** agy informa la caché aparte de la entrada, y el script la restaba de la entrada: muchas delegaciones salían con la entrada en 0 y el costo subestimado.
+- **`git_alterado` falso con varios worktrees:** con varios `--worktree` sobre el mismo repo a la vez, el script tomaba el worktree que otro encargo creaba o quitaba mientras agy trabajaba por una alteración de agy, borraba su `commondir` y dejaba cojo al otro encargo. Ahora ese ciclo de vida se ignora; lo que cambie dentro de un worktree que ya existía, el propio, o uno nuevo con algo más que lo que crea `git worktree add`, se sigue reponiendo.
+- **`--worktree` también en lectura y plan:** agy lee una copia de HEAD sin los secretos que no están versionados (`.env`, `.dev.vars`), en lugar de detenerse con `secretos`. Sin parche; el worktree se quita al terminar, salvo que agy haya editado o tocado git (queda como evidencia). El estado `secretos` lo sugiere cuando hay git.
+- **Aviso de paralelo:** si otro encargo vivo corre sobre el mismo proyecto, el resumen lo dice y recomienda un solo `--lote`.
+- `--modelos` compara los precios con el modelo por defecto del día (`× Helium`); `--revisar` conoce la lista del 21/12 y agy 1.6.1.
+
 ## 0.9.1 — 2026-12-16
 
 Corrección de seguridad: sin `--worktree`, agy alcanza el `.git` del proyecto y podía dejar ahí algo que git ejecutara después, fuera del sandbox y con el acceso del usuario (un filtro `filter.<x>.clean`, un `include.path`, un hook o un `commondir` que lleva a git a otro `.git`). La 0.9.0 solo había cerrado `core.fsmonitor`.

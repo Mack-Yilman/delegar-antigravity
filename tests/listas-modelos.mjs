@@ -113,6 +113,34 @@ export const LISTA_2411 = [
   'gpt-oss-120b-medium',
 ];
 
+// agy 1.6.1, 2026-12-21: llegó Gemini Helium (18/12), el primero sin número de versión; Hydrogen sigue sin fecha de
+// retiro, y Flash, Argon y GPT-OSS ya no están. En el orden de agy.
+export const LISTA_2112 = [
+  'gemini-4-neon-high',
+  'gemini-4-neon-xhigh',
+  'gemini-4-neon-medium',
+  'gemini-4-neon-low',
+  'gemini-4-carbon-medium',
+  'gemini-4-carbon-high',
+  'gemini-4-carbon-low',
+  'gemini-helium-high',
+  'gemini-helium-xhigh',
+  'gemini-helium-medium',
+  'gemini-helium-low',
+  'gemini-pro-orchestrator-neon',
+  'gemini-pro-orchestrator',
+  'gemini-4-hydrogen-high',
+  'gemini-4-hydrogen-xhigh',
+  'gemini-4-hydrogen-medium',
+  'gemini-4-hydrogen-low',
+  'claude-opus-5-5-low',
+  'claude-opus-5-5-medium',
+  'claude-opus-5-5-high',
+  'claude-sonnet-5-5-low',
+  'claude-sonnet-5-5-medium',
+  'claude-sonnet-5-5-high',
+];
+
 // Inventada: versiones nuevas de todas las familias, desordenadas a propósito (las más viejas primero), para que
 // el script no dependa del orden en que agy las lista. «xenon» es una familia potente que no existe: debe entrar
 // sola en la gama.

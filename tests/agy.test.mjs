@@ -15,6 +15,8 @@ import {
   fechaDeRetiro,
   fechasProximas,
   motivosRevision,
+  parsearModelo,
+  precio,
   retirado,
   armarAjustes,
   buscarSecretos,
@@ -41,7 +43,7 @@ import {
   soloLeyo,
   topeDeTiempo,
 } from '../skills/delegar-antigravity/scripts/agy.mjs';
-import { LISTA_1025, LISTA_1110, LISTA_1210, LISTA_1811, LISTA_2411, LISTA_FUTURA } from './listas-modelos.mjs';
+import { LISTA_1025, LISTA_1110, LISTA_1210, LISTA_1811, LISTA_2112, LISTA_2411, LISTA_FUTURA } from './listas-modelos.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const script = join(repo, 'skills', 'delegar-antigravity', 'scripts', 'agy.mjs');
@@ -890,8 +892,10 @@ test('0.8.0: precios por fecha: Carbon dobla su costo el 1/12 y el × Hydrogen c
   // El Orchestrator se cuenta al precio de quien planifica; uno sin precio no da costo.
   assert.equal(costoUsd('gemini-pro-orchestrator-neon', usage), costoUsd('gemini-4-neon-high', usage));
   assert.equal(costoUsd('claude-sonnet-5-5-low', usage), null);
-  // La caché se cobra aparte y no dos veces.
-  assert.equal(costoUsd('gemini-4-neon-low', { input_tokens: 100000, cache_read_tokens: 100000 }), 0.015);
+  // La caché se cobra aparte: agy no la incluye en input_tokens (0.10.0: restarla dejaba la entrada en 0).
+  assert.equal(costoUsd('gemini-4-neon-low', { input_tokens: 100000, cache_read_tokens: 100000 }), 0.315);
+  // Uso real del 21/12 (Helium Medium): la caché (205 683) supera la entrada (64 755) y la entrada se cobra igual.
+  assert.equal(costoUsd('gemini-helium-medium', { input_tokens: 64755, output_tokens: 18918, thinking_tokens: 6123, cache_read_tokens: 205683 }), 0.3004);
   assert.match(fechasProximas(14, '2026-11-24').join('\n'), /2026-12-01: carbon pasa de 2\/10 a 4\/20/);
   assert.match(fechasProximas(14, '2026-11-24').join('\n'), /2026-11-30: se retiran .*gemini-4-argon/);
   assert.equal(fechasProximas(14, '2026-12-02').some((f) => /carbon/.test(f)), false);
@@ -914,21 +918,21 @@ test('0.8.0: el mensaje prohíbe las herramientas MCP que el encargo no nombra, 
 });
 
 test('0.8.0: motivos para revisar la skill', () => {
-  assert.deepEqual(motivosRevision({ modelos: LISTA_2411, etiquetas: {}, versionAgy: AGY_PROBADA, dia: FECHA_VERSION }), []);
+  assert.deepEqual(motivosRevision({ modelos: LISTA_2112, etiquetas: {}, versionAgy: AGY_PROBADA, dia: FECHA_VERSION }), []);
   const motivos = motivosRevision({
-    modelos: [...LISTA_2411.filter((m) => m !== 'gemini-4-neon-low'), 'gemini-5-boron-high'],
+    modelos: [...LISTA_2112.filter((m) => m !== 'gemini-4-neon-low'), 'gemini-5-boron-high'],
     etiquetas: { 'gemini-4-neon-high': { retiro: '2027-01-15' } },
-    versionAgy: '1.6.0',
+    versionAgy: '1.7.0',
     dia: '2027-02-01',
   }).join('\n');
   assert.match(motivos, /modelos nuevos en agy: gemini-5-boron-high/);
   assert.match(motivos, /ya no están en agy: gemini-4-neon-low/);
   assert.match(motivos, /sin precio en PRECIOS: gemini-5-boron-high/);
   assert.match(motivos, /retiros que la skill no tiene en RETIROS: gemini-4-neon-high \(2027-01-15\)/);
-  assert.match(motivos, /agy 1\.6\.0/);
+  assert.match(motivos, /agy 1\.7\.0/);
   assert.match(motivos, /días sin una versión nueva/);
   // Lo retirado a la fecha no cuenta como «ya no está».
-  assert.equal(motivosRevision({ modelos: LISTA_2411.filter((m) => !retirado(m, '2026-12-01')), dia: '2026-12-01' }).length, 0);
+  assert.equal(motivosRevision({ modelos: LISTA_2112, dia: FECHA_VERSION }).length, 0);
 });
 
 test('0.8.0: fechaDeRetiro lee las etiquetas reales de Antigravity', () => {
@@ -1004,6 +1008,42 @@ test('0.7.0: casos borde de la segunda opinión de Hydrogen', () => {
     'gemini-3.8-flash-high',
     'gemini-3.8-flash-medium',
   ]);
+});
+
+// --- 0.10.0: Helium, el primer modelo sin número de versión (lista real del 21/12) ---
+
+test('0.10.0: Helium (sin versión) es la gama media y la rápida; Hydrogen queda por su alias y como respaldo', () => {
+  assert.deepEqual(parsearModelo('gemini-helium-high'), { slug: 'gemini-helium-high', proveedor: 'gemini', familia: 'helium', version: [Infinity], nivel: 'high' });
+  // Los Orchestrator siguen sin ser un modelo con nivel.
+  assert.equal(parsearModelo('gemini-pro-orchestrator-neon'), null);
+  assert.equal(gama('helium'), 'medio');
+  const r = (pedido) => resolverModelo(pedido, LISTA_2112).slug;
+  assert.equal(r(MODELO_POR_DEFECTO), 'gemini-helium-medium');
+  assert.equal(r('rapido-low'), 'gemini-helium-low');
+  assert.equal(r('medio-high'), 'gemini-helium-high');
+  assert.equal(r('medio-xhigh'), 'gemini-helium-xhigh');
+  assert.equal(r('helium-high'), 'gemini-helium-high');
+  assert.equal(r('hydrogen-high'), 'gemini-4-hydrogen-high');
+  assert.equal(r('potente-high'), 'gemini-4-neon-high');
+  // Respaldo: primero el precursor de la misma gama y nivel; Hydrogen pedido por nombre no sube a Helium.
+  assert.deepEqual(cadenaRespaldo('gemini-helium-high', LISTA_2112), ['gemini-4-hydrogen-high', 'gemini-helium-medium']);
+  assert.deepEqual(cadenaRespaldo('gemini-helium-medium', LISTA_2112), ['gemini-4-hydrogen-medium', 'gemini-helium-high']);
+  assert.deepEqual(cadenaRespaldo('gemini-4-neon-high', LISTA_2112), ['gemini-helium-high']);
+  // Hydrogen pedido por nombre cae en Helium (misma cuota y precio) si falla.
+  assert.deepEqual(cadenaRespaldo('gemini-4-hydrogen-high', LISTA_2112), ['gemini-helium-high', 'gemini-helium-medium']);
+  // Cuando Google quite a Hydrogen, Helium sigue solo, sin cambiar la skill.
+  const sinHydrogen = LISTA_2112.filter((m) => !/hydrogen/.test(m));
+  assert.deepEqual(cadenaRespaldo('gemini-helium-high', sinHydrogen), ['gemini-helium-medium']);
+  assert.equal(precio('gemini-helium-low').entrada, 1.5);
+});
+
+test('0.10.0: --modelos compara precios con el modelo por defecto del día (Helium)', () => {
+  const { resumen } = correr(preparar(), 'exito', ['--modelos'], lista(LISTA_2112), { encargo: null });
+  assert.deepEqual(resumen.gamas, { potente: ['neon'], maximo: ['carbon'], medio: ['helium', 'hydrogen'] });
+  assert.equal(resumen.alias['medio-medium'], 'gemini-helium-medium');
+  assert.match(resumen.familias.neon, /USD 3\/15 por millón \(2\.0× Helium\)/);
+  assert.match(resumen.familias.helium, /medio · USD 1\.5\/7\.5/);
+  assert.deepEqual(resumen.grupos['gemini helium'], ['gemini-helium-high', 'gemini-helium-xhigh', 'gemini-helium-medium', 'gemini-helium-low']);
 });
 
 test('0.8.0: --modelos muestra las cuatro gamas, el precio de hoy, los retiros y los próximos cambios', () => {

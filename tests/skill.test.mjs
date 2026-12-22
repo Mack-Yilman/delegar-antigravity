@@ -6,7 +6,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VECINOS, VERSION, resolverModelo } from '../skills/delegar-antigravity/scripts/agy.mjs';
-import { LISTA_1025, LISTA_1811, LISTA_2411 } from './listas-modelos.mjs';
+import { LISTA_1025, LISTA_1811, LISTA_2112, LISTA_2411 } from './listas-modelos.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const leer = (...ruta) => readFileSync(join(repo, ...ruta), 'utf8').replace(/\r\n/g, '\n');
@@ -104,8 +104,9 @@ test('SKILL.md no fija modelos con versión y sus alias se resuelven con la list
   for (const a of alias) {
     assert.ok(resolverModelo(a, LISTA_1025).slug, `alias sin resolver con la lista del 25/10: ${a}`);
     assert.ok(resolverModelo(a, LISTA_1811).slug, `alias sin resolver con la lista del 18/11: ${a}`);
-    const hoy = resolverModelo(a, LISTA_2411);
-    assert.ok(hoy.slug && hoy.disponible !== false, `alias sin resolver con la lista del 24/11: ${a}`);
+    const hoy = resolverModelo(a, LISTA_2112);
+    assert.ok(hoy.slug && hoy.disponible !== false, `alias sin resolver con la lista del 21/12: ${a}`);
+    assert.ok(resolverModelo(a, LISTA_2411).slug, `alias sin resolver con la lista del 24/11: ${a}`);
   }
 });
 

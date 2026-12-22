@@ -53,29 +53,30 @@ import { parseArgs } from 'node:util';
 // Antigravity cambia los modelos sin aviso (el 12/10 quitó Gemini Pro y Flash 3.6–3.7). Por eso el script no
 // fija versiones: lee `agy models` y resuelve alias como «flash-medium» a la versión más alta disponible.
 
-// Hydrogen Medium: Google lo describe «para velocidad y eficiencia en tareas de ejecución» (decisión de Mack, 2026-11-24).
+// La gama media en Medium: Helium desde el 21/12 (Google: «For speed and efficiency in execution tasks»; mismo precio que
+// Hydrogen con más de un 40 % menos de salida). Hydrogen queda de respaldo hasta que Google anuncie su retiro.
 export const MODELO_POR_DEFECTO = 'medio-medium';
 // xhigh («Extra») y max no están aquí: un alias sin nivel nunca los elige, porque son los más caros.
 const PREFERENCIA_SIN_NIVEL = ['medium', 'high', 'low'];
 const NIVELES = ['low', 'medium', 'high', 'xhigh', 'max'];
 const NIVEL = '(low|medium|high|xhigh|max)';
 // Gamas de Gemini: las familias cambian de nombre (Pro se fue y llegó Argon), así que la skill elige por gama.
-// Una familia nueva entra sola: es rápida si su nombre lo dice, media si es Hydrogen, máxima si es Carbon y potente
-// en cualquier otro caso.
+// Una familia nueva entra sola: es rápida si su nombre lo dice, media si es Helium o Hydrogen, máxima si es Carbon y
+// potente en cualquier otro caso.
 const RAPIDA = /flash|lite|nano/;
-const MEDIA = /hydrogen/;
+const MEDIA = /helium|hydrogen/;
 const MAXIMA = /carbon/;
 export const gama = (familia) => (RAPIDA.test(familia) ? 'rapido' : MEDIA.test(familia) ? 'medio' : MAXIMA.test(familia) ? 'maximo' : 'potente');
 const GAMAS = ['rapido', 'medio', 'potente', 'maximo'];
-// rapido-* acepta también la gama media: sin un Flash vigente, lo rápido es Hydrogen (Flash se retira el 30/11).
+// rapido-* acepta también la gama media: sin un Flash vigente (se retiró el 30/11), lo rápido es Helium.
 const GAMAS_DE_ALIAS = { rapido: ['rapido', 'medio'], medio: ['medio'], potente: ['potente'], maximo: ['maximo'] };
 // Si una gama no tiene modelos, baja en este orden; al final, rapido-high.
 const ABAJO = { maximo: ['potente', 'medio'], potente: ['medio'] };
 // Desempate dentro de una gama con la misma versión (Neon y Argon son Gemini 4): gana la primera.
 const ORDEN_FAMILIA = ['neon'];
 // Familias Gemini que ya existieron: si desaparecen, su alias pasa a su gama (pro-high → potente-high).
-const FAMILIAS_GEMINI = ['flash', 'pro', 'argon', 'hydrogen', 'neon', 'carbon'];
-// Orchestrator: Neon o Carbon planifican y Hydrogen ejecuta lo rutinario, con un esfuerzo fijo y sin nivel en el nombre.
+const FAMILIAS_GEMINI = ['flash', 'pro', 'argon', 'hydrogen', 'helium', 'neon', 'carbon'];
+// Orchestrator: Neon o Carbon planifican y Helium ejecuta lo rutinario, con un esfuerzo fijo y sin nivel en el nombre.
 export const ORQUESTADORES = { orquestador: 'gemini-pro-orchestrator-neon', 'orquestador-maximo': 'gemini-pro-orchestrator' };
 // Retiros anunciados por Google (insignia «Leaving Soon»). Desde la fecha, el script los quita de la lista aunque agy
 // aún los liste; antes, ninguna gama los elige si hay otro modelo y solo valen por su nombre exacto. Los que Google
@@ -101,18 +102,19 @@ export const retirado = (slug, dia = hoy()) => {
   return Boolean(fecha) && dia >= fecha;
 };
 
-// USD por millón de tokens, tier estándar de la API de Gemini (aistudio.google.com/docs/pricing, leído el 24/11/2026).
+// USD por millón de tokens, tier estándar de la API de Gemini (aistudio.google.com/docs/pricing, leído el 24/11 y el 21/12/2026).
 // La cuota de Antigravity se gasta en proporción a este costo («Quota is consumed proportionally to the cost of the
 // tokens», RetrieveUserQuotaSummary). Un tramo con «hasta» vale hasta ese día incluido; el último, desde entonces.
 // Un cambio de precio es una línea más aquí.
 export const PRECIOS = {
+  helium: [{ entrada: 1.5, salida: 7.5, cache: 0.075 }],
   hydrogen: [{ entrada: 1.5, salida: 7.5, cache: 0.075 }],
   neon: [{ entrada: 3, salida: 15, cache: 0.15 }],
   carbon: [{ hasta: '2026-11-30', entrada: 2, salida: 10, cache: 0.1 }, { entrada: 4, salida: 20, cache: 0.2 }],
   argon: [{ hasta: '2026-11-30', entrada: 2, salida: 10, cache: 0.1 }, { entrada: 4, salida: 20, cache: 0.2 }],
   flash: [{ hasta: '2026-12-31', entrada: 0.75, salida: 3.75, cache: 0.075 }, { entrada: 1.5, salida: 7.5, cache: 0.15 }],
 };
-// El Orchestrator mezcla su modelo con Hydrogen: se cuenta al precio del que planifica (cota superior).
+// El Orchestrator mezcla su modelo con Helium: se cuenta al precio del que planifica (cota superior).
 export function familiaDePrecio(slug) {
   const p = parsearModelo(slug);
   if (p) return p.proveedor === 'gemini' ? p.familia : null;
@@ -127,8 +129,10 @@ export function precio(slug, dia = hoy()) {
 export function costoUsd(slug, usage, dia = hoy()) {
   const p = precio(slug, dia);
   if (!p || !usage) return null;
+  // agy da la caché aparte: input_tokens no la incluye (total_tokens = entrada + salida, y la caché suele ser mayor que
+  // la entrada). Restarla dejaba la entrada en 0 (21/12). agy no informa la escritura en caché (1,25× desde el 12/01/2027).
   const cache = usage.cache_read_tokens ?? 0;
-  const entrada = Math.max(0, (usage.input_tokens ?? 0) - cache);
+  const entrada = usage.input_tokens ?? 0;
   const salida = (usage.output_tokens ?? 0) + (usage.thinking_tokens ?? 0);
   return Math.round(((entrada * p.entrada + cache * p.cache + salida * p.salida) / 1e6) * 10000) / 10000;
 }
@@ -159,7 +163,7 @@ export function fechasProximas(dias, dia = hoy()) {
   return eventos.sort();
 }
 
-// Respaldo ante modelo inexistente, mudo o fallo transitorio: primero las versiones anteriores del mismo modelo y
+// Respaldo ante modelo inexistente, mudo o fallo transitorio: primero las versiones anteriores de la misma gama y
 // después, en orden, el mejor de cada gama y nivel vecinos. Nunca ante cuota: desde el 24/11 todos los Gemini comparten
 // una cuota (RetrieveUserQuotaSummary), así que cambiar de Gemini no sirve. Nunca sube a Carbon. Solo Gemini: la cuota
 // Claude de Antigravity es aparte y se reserva para cuando se pide.
@@ -172,7 +176,7 @@ export const VECINOS = {
   'potente-medium': ['medio-high', 'rapido-high'],
   'potente-low': ['medio-medium', 'rapido-high'],
   'medio-xhigh': ['medio-high', 'rapido-high'],
-  // Sin Flash, rapido-high también es Hydrogen High: Medium es su único respaldo de la misma cuota y costo.
+  // Sin Flash, rapido-high también es el High de la gama media: Medium es su respaldo de la misma cuota y costo.
   'medio-high': ['rapido-high', 'medio-medium'],
   'medio-medium': ['rapido-high'],
   'medio-low': ['rapido-medium'],
@@ -198,6 +202,10 @@ const HORAS_CACHE = 6;
 export function parsearModelo(slug) {
   let m = slug.match(new RegExp(`^gemini-(\\d+(?:\\.\\d+)*)-([a-z]+(?:-[a-z]+)*)-${NIVEL}$`));
   if (m) return { slug, proveedor: 'gemini', familia: m[2], version: m[1].split('.').map(Number), nivel: m[3] };
+  // gemini-helium-high: desde Helium (18/12) Google no numera los modelos nuevos, así que sin versión es el más nuevo.
+  // shortcut: si Google vuelve a numerar (gemini-5-x) un modelo sin número seguiría ganando; revisar entonces.
+  m = slug.match(new RegExp(`^gemini-([a-z]+(?:-[a-z]+)*)-${NIVEL}$`));
+  if (m) return { slug, proveedor: 'gemini', familia: m[1], version: [Infinity], nivel: m[2] };
   m = slug.match(new RegExp(`^claude-([a-z]+)-(\\d+(?:-\\d+)*)-${NIVEL}$`));
   if (m) return { slug, proveedor: 'claude', familia: m[1], version: m[2].split('-').map(Number), nivel: m[3] };
   m = slug.match(new RegExp(`^gpt-oss-(\\d+)b-${NIVEL}$`));
@@ -267,8 +275,8 @@ export function resolverModelo(pedido, lista) {
     const otro = mejor({ familia: gama(alias.familia), nivel: alias.nivel }, lista);
     if (otro) return { slug: otro, nota: `sin ${nombre} en agy models: uso ${gama(alias.familia)}-${nivel}` };
   }
-  // Una gama sin modelos baja de gama: Carbon → Neon con el mismo nivel → Hydrogen (High si no se dio nivel) →
-  // rapido-high. Sin Hydrogen, medio-* usa el rápido del mismo nivel.
+  // Una gama sin modelos baja de gama: Carbon → Neon con el mismo nivel → la media (High si no se dio nivel) →
+  // rapido-high. Sin gama media, medio-* usa el rápido del mismo nivel.
   const desde = GAMAS.includes(alias.familia) ? alias.familia : FAMILIAS_GEMINI.includes(alias.familia) ? gama(alias.familia) : null;
   if (desde && desde !== 'rapido') {
     const sin = GAMAS.includes(alias.familia) ? `modelos de gama ${alias.familia}` : nombre;
@@ -294,9 +302,10 @@ export function cadenaRespaldo(slug, lista) {
   const p = parsearModelo(slug);
   if (!p || p.proveedor !== 'gemini' || !lista) return [];
   const gemini = lista.filter((m) => parsearModelo(m)?.proveedor === 'gemini');
+  // Las versiones anteriores de la misma gama y nivel: Helium High cae primero en Hydrogen High, su precursor.
   const cadena = gemini
     .map(parsearModelo)
-    .filter((m) => m.familia === p.familia && m.nivel === p.nivel && compararVersion(m.version, p.version) < 0)
+    .filter((m) => gama(m.familia) === gama(p.familia) && m.nivel === p.nivel && compararVersion(m.version, p.version) < 0)
     .sort((a, b) => compararVersion(b.version, a.version))
     .map((m) => m.slug);
   for (const vecino of VECINOS[`${gama(p.familia)}-${p.nivel}`] ?? []) {
@@ -1446,21 +1455,20 @@ function rutaReal(ruta) {
 // solo cada ejecución que no termina en ok, y el orquestador agrega lecciones con --anotar; --incidencias las
 // resume para mejorar la skill. Nunca guarda el encargo ni la respuesta: pueden tener datos del usuario.
 
-export const VERSION = '0.9.1';
+export const VERSION = '0.10.0';
 // Para el protocolo de actualización (--revisar): fecha de esta versión, versión de agy con la que se probó y la
 // lista de `agy models` que conocía. Lo que se salga de esto es motivo para revisar la skill.
-export const FECHA_VERSION = '2026-12-16';
-export const AGY_PROBADA = '1.5.32';
+export const FECHA_VERSION = '2026-12-21';
+export const AGY_PROBADA = '1.6.1';
+// agy 1.6.1, 21/12/2026 (Flash, Argon y GPT-OSS ya se retiraron).
 export const MODELOS_CONOCIDOS = [
   'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-medium', 'gemini-4-neon-low',
   'gemini-4-carbon-medium', 'gemini-4-carbon-high', 'gemini-4-carbon-low',
-  'gemini-4-argon-medium', 'gemini-4-argon-high', 'gemini-4-argon-low',
+  'gemini-helium-high', 'gemini-helium-xhigh', 'gemini-helium-medium', 'gemini-helium-low',
+  'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator',
   'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low',
-  'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator', 'gemini-pro-orchestrator-argon',
-  'gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low',
   'claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-opus-5-5-high',
   'claude-sonnet-5-5-low', 'claude-sonnet-5-5-medium', 'claude-sonnet-5-5-high',
-  'gpt-oss-120b-medium',
 ];
 const DIAS_SIN_REVISAR = 30;
 
@@ -1780,7 +1788,10 @@ async function listarModelos(bin, o) {
       resumen.alias[alias] = r.slug && r.disponible !== false ? `${r.slug}${r.nota ? ` (${r.nota})` : ''}` : 'no disponible';
     }
     // Precio de hoy y rol según Google, una línea por familia: para elegir por costo y no solo por nombre.
-    const base = precio('gemini-4-hydrogen-medium');
+    // La referencia es el modelo por defecto del día (Helium desde el 21/12), sea cual sea.
+    const slugBase = resolverModelo(MODELO_POR_DEFECTO, lista.modelos).slug;
+    const base = slugBase && precio(slugBase);
+    const nombreBase = slugBase && familiaDePrecio(slugBase).replace(/^./, (c) => c.toUpperCase());
     resumen.familias = {};
     for (const slug of lista.modelos.filter((m) => familiaDePrecio(m))) {
       const familia = /orchestrator/.test(slug) ? slug : familiaDePrecio(slug);
@@ -1789,7 +1800,7 @@ async function listarModelos(bin, o) {
       const e = lista.etiquetas?.[slug];
       resumen.familias[familia] = [
         nivelGama(slug)?.gama,
-        p ? `USD ${p.entrada}/${p.salida} por millón${base ? ` (${(p.entrada / base.entrada).toFixed(1)}× Hydrogen)` : ''}` : 'sin precio',
+        p ? `USD ${p.entrada}/${p.salida} por millón${base ? ` (${(p.entrada / base.entrada).toFixed(1)}× ${nombreBase})` : ''}` : 'sin precio',
         retiro(slug) && `se retira el ${retiro(slug)}`,
         e?.descripcion && `«${e.descripcion}»`,
       ]
@@ -1958,6 +1969,30 @@ export function huellaGit(cwd) {
   const puntos = new Map(carpetasHastaRaiz(cwd, raiz).map((c) => [join(c, '.git'), leerEntrada(join(c, '.git'))]));
   return { comun, gitDir, raiz, archivos, puntos };
 }
+// El worktree enlazado al que pertenece una ruta vigilada (worktrees/<n>/…), o null.
+const worktreeDe = (rel) => rel.match(/^worktrees[\\/]([^\\/]+)[\\/]/)?.[1] ?? null;
+// Los worktrees de otros encargos que nacieron o se quitaron mientras agy trabajaba (gym-coach-bot, 18–19/12: el script
+// tomó su commondir por una alteración, lo borró y dejó cojo al otro encargo). No son de agy: es el ciclo de vida de un
+// worktree. Uno nuevo cuenta solo si trae lo mismo que crea git worktree add (commondir «../..» y nada más vigilado).
+// Lo que cambie dentro de un worktree que ya existía, y el propio, se sigue reponiendo. El git del script usa su propio
+// admin (blindarGit), así que nunca lee el de otro worktree.
+function worktreesAjenos(huella, ahora) {
+  const propio = huella.gitDir && worktreeDe(relative(huella.comun, huella.gitDir) + '/');
+  const antes = new Set([...huella.archivos.keys()].map(worktreeDe).filter(Boolean));
+  const despues = new Map();
+  for (const n of ahora) {
+    const w = worktreeDe(n);
+    if (w) despues.set(w, [...(despues.get(w) ?? []), n]);
+  }
+  const ajenos = new Set();
+  for (const w of antes) if (!despues.has(w) && w !== propio) ajenos.add(w);
+  for (const [w, archivos] of despues) {
+    if (antes.has(w) || w === propio) continue;
+    const comun = archivos.length === 1 && /[\\/]commondir$/.test(archivos[0]) && leerEntrada(join(huella.comun, archivos[0]));
+    if (comun?.datos && comun.datos.toString('utf8').trim() === '../..') ajenos.add(w);
+  }
+  return ajenos;
+}
 // Repone lo que agy cambió y deja su versión en <carpeta>/git-de-agy/ para revisarla. Cada archivo va por separado:
 // uno que no se puede reponer no impide reponer los demás, y queda en «fallidos».
 export function restaurarGit(huella, carpeta) {
@@ -1989,7 +2024,11 @@ export function restaurarGit(huella, carpeta) {
   };
   if (huella.comun) {
     const profundidad = (n) => n.split(/[\\/]/).length;
-    const nombres = [...new Set([...huella.archivos.keys(), ...vigiladosEn(huella.comun)])].sort((a, b) => profundidad(a) - profundidad(b));
+    const ahora = vigiladosEn(huella.comun);
+    const otros = worktreesAjenos(huella, ahora);
+    const nombres = [...new Set([...huella.archivos.keys(), ...ahora])]
+      .filter((n) => !otros.has(worktreeDe(n)))
+      .sort((a, b) => profundidad(a) - profundidad(b));
     for (const n of nombres) {
       const ruta = join(huella.comun, n);
       reponer(ruta, huella.archivos.get(n) ?? null, leerEntrada(ruta), `.git/${n.replace(/\\/g, '/')}`, join(copia, n), dirname(huella.comun));
@@ -2143,6 +2182,16 @@ function corriendo(carpeta) {
   }
 }
 
+// Otros encargos vivos sobre el mismo proyecto, fuera de la carpeta (o el lote) de este (gym-coach-bot, 19/12: varios
+// --worktree lanzados por separado a la vez). No se impide: se avisa para que la próxima vez vayan en un --lote.
+function enCursoSobre(proyecto, carpeta) {
+  const ruta = rutaReal(proyecto);
+  const propia = rutaReal(carpeta);
+  return carpetasDeEncargo()
+    .filter((c) => c.corriendo && c.proyecto && !dentroDe(rutaReal(c.carpeta), propia))
+    .filter((c) => dentroDe(ruta, rutaReal(c.proyecto)) || dentroDe(rutaReal(c.proyecto), ruta))
+    .map((c) => c.carpeta);
+}
 
 // --limpiar-proyecto: lista las carpetas de encargo de un proyecto y solo con --si las borra (decisión de Mack,
 // 2026-12-16: al cerrar, con confirmación). Nunca toca las de otros proyectos, las que no dicen de qué proyecto
@@ -2516,7 +2565,8 @@ async function principal() {
   const proyecto = cwd;
   let worktree, avisoGit;
   if (o.worktree) {
-    if (o.modo !== 'edicion') return error('--worktree necesita --modo edicion: en lectura o plan no hay nada que aislar.');
+    // En lectura y plan también sirve: agy lee una copia de HEAD sin los secretos sin versionar (.env, .dev.vars), que
+    // antes había que armar a mano con git archive (gym-coach-bot, 19/12). Sin parche: el worktree se quita al terminar.
     // Con --seco no se crea nada: el comando se muestra con el proyecto como carpeta de trabajo.
     if (!o.seco) {
       worktree = prepararWorktree(cwd, carpeta);
@@ -2561,7 +2611,10 @@ async function principal() {
         estado: 'secretos',
         secretos,
         detalle:
-          'agy puede leer cualquier archivo del espacio de trabajo aunque el encargo lo prohíba, y lo que lee sale a los servidores de Google. Pregunta al usuario: si acepta, repite con --permitir-secretos; si no, delega desde una carpeta sin esos archivos o hazlo tú.',
+          'agy puede leer cualquier archivo del espacio de trabajo aunque el encargo lo prohíba, y lo que lee sale a los servidores de Google. ' +
+          (!o.worktree && git(cwd, ['rev-parse', '--show-toplevel']).status === 0
+            ? 'Si los secretos no están versionados, repite con --worktree (también en lectura): agy trabaja en una copia de HEAD sin ellos. Si no, pregunta al usuario: si acepta, repite con --permitir-secretos; si no, hazlo tú.'
+            : 'Pregunta al usuario: si acepta, repite con --permitir-secretos; si no, delega desde una carpeta sin esos archivos o hazlo tú.'),
       },
       o.formato,
     );
@@ -2580,8 +2633,12 @@ async function principal() {
     await refrescar();
     pedido = resolverModelo(o.modelo, lista.modelos);
   }
+  const otrosEncargos = o.seco ? [] : enCursoSobre(proyecto, carpeta);
+  const avisoParalelo = otrosEncargos.length
+    ? `otro encargo corre sobre este proyecto (${otrosEncargos.join(', ')}): para varios a la vez usa un solo --lote, sobre todo con --worktree.`
+    : null;
   const avisos = () =>
-    [lista.aviso, avisoBusqueda, secretos.length && 'el espacio de trabajo tiene secretos y se permitió delegar igual', worktree?.aviso, avisoGit].filter(Boolean);
+    [lista.aviso, avisoBusqueda, secretos.length && 'el espacio de trabajo tiene secretos y se permitió delegar igual', worktree?.aviso, avisoGit, avisoParalelo].filter(Boolean);
   const sinModelo = (detalle) => {
     registrarIncidencia({ tipo: 'incidencia', proyecto: basename(proyecto), modo: o.modo, pedido: o.modelo, estado: 'modelo_invalido', detalle });
     imprimir({ estado: 'modelo_invalido', detalle, disponibles: lista.modelos ?? undefined, avisos: avisos() }, o.formato);
@@ -2821,7 +2878,16 @@ async function principal() {
   }
   if (final.estado === 'modelo_invalido') await refrescar();
   const generados = generadosEnBrain(idConversacion, final.inicio);
-  const parche = worktree ? generarParche(worktree.worktree, carpeta) : {};
+  let parche = {};
+  if (worktree && o.modo === 'edicion') parche = generarParche(worktree.worktree, carpeta);
+  else if (worktree && !['edito_en_lectura', 'git_alterado'].includes(final.estado) && !avisoGit) {
+    // En lectura no hay nada que aplicar. Se borra con el registro del proyecto, nunca con el .git del worktree (agy
+    // puede reescribirlo); si agy editó o tocó git, el worktree queda como evidencia y se quita con --limpiar.
+    rmSync(worktree.worktree, { recursive: true, force: true, maxRetries: 3 });
+    const { GIT_WORK_TREE, ...entorno } = process.env;
+    spawnSync('git', ['worktree', 'prune'], { windowsHide: true, env: { ...entorno, GIT_DIR: dirname(dirname(worktree.admin)) } });
+    parche = { worktree_quitado: true };
+  }
   if (ajustes && fechaAjustes() !== ajustesAntes) {
     lista.aviso = [lista.aviso, 'settings.json de agy cambió durante esta ejecución: revísalo, puede haberse dado permisos permanentes.'].filter(Boolean).join(' ');
   }

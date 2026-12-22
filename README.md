@@ -5,7 +5,7 @@ Una skill para que **Claude Code**, o cualquier otro LLM que disponga de una ter
 El agente actúa como orquestador:
 
 1. **Decide si conviene delegar.** Sí para leer o resumir muchos archivos, borradores largos, cambios mecánicos en varios archivos, búsquedas amplias o una segunda opinión. No para tareas pequeñas, datos confidenciales ni acciones que requieren tu autorización.
-2. **Elige el modelo por gama, nivel y costo,** no por nombre, porque Antigravity cambia los modelos sin aviso. Primero mira si basta un script sin IA; si no, Gemini 4 Hydrogen para casi todo (el modelo por defecto), Gemini 4 Neon para lo complejo, el Orchestrator para tareas largas con terminal y Gemini 4 Carbon solo para lo más difícil. Como todos los Gemini comparten una cuota que se gasta según el precio de los tokens, el agente conoce el precio de cada modelo en cada fecha y cuánta cuota gastó cada delegación. Los niveles Extra (`xhigh`) y `max` solo se usan si tú los pides. Lo que Google retira (3.8 Flash y Argon, el 30/11/2026) deja de usarse solo. Los modelos Claude dentro de Antigravity se usan solo si Gemini falla o tú los pides.
+2. **Elige el modelo por gama, nivel y costo,** no por nombre, porque Antigravity cambia los modelos sin aviso. Primero mira si basta un script sin IA; si no, Gemini Helium para casi todo (el modelo por defecto), Gemini 4 Neon para lo complejo, el Orchestrator para tareas largas con terminal y Gemini 4 Carbon solo para lo más difícil; Gemini 4 Hydrogen queda como respaldo. Como todos los Gemini comparten una cuota que se gasta según el precio de los tokens, el agente conoce el precio de cada modelo en cada fecha y cuánta cuota gastó cada delegación. Los niveles Extra (`xhigh`) y `max` solo se usan si tú los pides. Lo que Google retira (como 3.8 Flash y Argon, ya retirados; Argon el 15/12/2026) deja de usarse solo. Los modelos Claude dentro de Antigravity se usan solo si Gemini falla o tú los pides.
 3. **Escribe el encargo** en un archivo fuera de tu repositorio, en una carpeta única que crea el script (así dos sesiones en paralelo nunca comparten carpeta). Por defecto, la plantilla le prohíbe a agy la terminal y la web, porque una sola petición denegada le deja la respuesta vacía.
 4. **Le da solo los accesos que hacen falta,** en cada llamada: agy trabaja como su subagente, le propone un plan y le pide permiso (ver [Terminal bajo control](#terminal-bajo-control)).
 5. **Ejecuta agy** con un script que devuelve un resumen de pocas líneas. La respuesta completa queda en un archivo.
@@ -15,7 +15,7 @@ El agente actúa como orquestador:
 
 ```text
 estado: ok
-modelo: gemini-4-hydrogen-medium (pedido: medio-medium)
+modelo: gemini-helium-medium (pedido: medio-medium)
 tiempo: 104 s de reloj (agy: 99 s activos) · tokens de agy: 105521
 Gemini Models: 5 h 14.2 % (+1.2 %), reinicia 18:20 · semana 3.1 % (+0.30 %), reinicia 30/11 18:13 · costo ≈ USD 0.17
 archivos tocados: src/almacen.js, src/clientes.js, src/envios.js, src/facturas.js, src/pedidos.js, src/productos.js
@@ -120,18 +120,18 @@ node skills/delegar-antigravity/scripts/agy.mjs --mantenimiento
 
 **Qué modelo pedir.** Se pide por gama y nivel de esfuerzo, y el script elige el mejor modelo que haya hoy:
 
-| Tarea | Alias | Modelo (24/11/2026) |
+| Tarea | Alias | Modelo (21/12/2026) |
 |---|---|---|
 | Mecánica y determinista: contar, comparar, renombrar con un patrón | ninguno: un script | — |
-| Mecánica y corta: extraer, listar, formatear | `rapido-low` | Hydrogen Low |
-| Editar código, correr pruebas, resumir (la mayoría) | `medio-medium` (por defecto) | Hydrogen Medium |
-| Revisión de criterio de un diff o un plan | `medio-high` | Hydrogen High |
+| Mecánica y corta: extraer, listar, formatear | `rapido-low` | Helium Low |
+| Editar código, correr pruebas, resumir (la mayoría) | `medio-medium` (por defecto) | Helium Medium |
+| Revisión de criterio de un diff o un plan | `medio-high` | Helium High |
 | Compleja: un error sutil, arquitectura, auditoría | `potente-medium` o `potente-high` | Neon |
-| Larga con terminal: construir algo con sus pruebas | `orquestador` | Neon planifica, Hydrogen ejecuta |
+| Larga con terminal: construir algo con sus pruebas | `orquestador` | Neon planifica, Helium ejecuta |
 | La más difícil y larga, o lo que Neon High no resolvió | `maximo-high` u `orquestador-maximo` | Carbon |
 | Solo si tú lo pides | `medio-xhigh` o `potente-xhigh` | El nivel Extra, el más caro |
 
-Precios (USD por millón de tokens, entrada/salida): Hydrogen 1,5/7,5; Neon 3/15; Carbon 2/10 hasta el 30/11/2026 y 4/20 desde el 1/12. `--modelos` siempre muestra los de hoy. El precio por token engaña: Hydrogen cuesta el doble que Flash por token, pero termina con muchos menos tokens y gasta menos cuota por tarea, como dice Google mismo. Una familia o versión nueva entra sola, sin actualizar la skill. La evidencia de cada modelo está en `references/modelos.md`.
+Precios (USD por millón de tokens, entrada/salida): Helium 1,5/7,5; Hydrogen 1,5/7,5; Neon 3/15; Carbon 4/20. `--modelos` siempre muestra los de hoy. El precio por token engaña: Helium cuesta lo mismo que Hydrogen, pero usa más de un 40 % menos de tokens de salida y gasta menos cuota por tarea. Una familia o versión nueva entra sola, sin actualizar la skill. La evidencia de cada modelo está en `references/modelos.md`.
 
 **Cuota.** Todos los Gemini comparten un límite de 5 h y uno semanal (Claude y GPT tienen otros), y cada tarea gasta según el precio de sus tokens. Con la app o el IDE de Antigravity abiertos, el script lee el % real del servicio local de agy (el mismo que usa `/usage`) antes y después de cada delegación, y el resumen dice cuánto gastó. `--cuota` lo resume con lo gastado por modelo en las últimas 5 h y 7 días. Sin Antigravity abierto, el resumen da solo el costo estimado. Ese servicio no está documentado: si una versión de agy lo cambia, la skill sigue funcionando sin el % real.
 
@@ -147,9 +147,10 @@ La statusline corre en Claude Code en la terminal. En la extensión de VS Code n
 |---|---|
 | `--carpeta <tema>` | Crea en `%TEMP%/delegar-antigravity/` una carpeta de encargo nueva (`<fecha>-<hora>-<tema>`, con sufijo si ya existe) e imprime su ruta |
 | `--modo lectura` / `edicion` | Solo lectura (por defecto) o crear y editar archivos |
+| `--worktree` | Corre agy en un git worktree de HEAD dentro de la carpeta del encargo (sin `.env` ni ignorados). En `edicion` deja `cambios.patch`; también vale en `lectura` y `plan` para revisar un repo con `.env` sin copiarlo a mano (sin parche, y el worktree se quita al terminar salvo que agy haya editado) |
 | `--modelos` | Lista los modelos vigentes por familia, la gama, el precio de hoy, el rol que da Google, los retiros y cambios de precio de los próximos 30 días, y a qué modelo se resuelve cada alias hoy |
-| `--modelo <alias o nombre>` | Un alias de gama (`rapido-*`, `medio-*`, `potente-*` o `maximo-*`, con `low`, `medium`, `high` o `xhigh`), `orquestador`, `orquestador-maximo`, un alias de familia (`hydrogen-high`, `neon-high`, `carbon-high`, `sonnet-low`…) o un nombre exacto. Se resuelve a la versión más alta de `agy models`; por defecto `medio-medium`. Si una familia desaparece o se retira, su alias pasa a su gama (`argon-high` usa Neon High) |
-| `--respaldo` | Reintenta una vez un fallo pasajero (sin capacidad, error interno, conexión cortada) y, ante un modelo que ya no existe o uno que se quedó mudo, prueba otro modelo Gemini de la gama de abajo (Carbon → Neon → Hydrogen). Ante una cuota agotada no cambia: la cuota es la misma para todos los Gemini |
+| `--modelo <alias o nombre>` | Un alias de gama (`rapido-*`, `medio-*`, `potente-*` o `maximo-*`, con `low`, `medium`, `high` o `xhigh`), `orquestador`, `orquestador-maximo`, un alias de familia (`helium-high`, `hydrogen-high`, `neon-high`, `carbon-high`, `sonnet-low`…) o un nombre exacto. Se resuelve a la versión más alta de `agy models`; por defecto `medio-medium`. Si una familia desaparece o se retira, su alias pasa a su gama (`argon-high` usa Neon High) |
+| `--respaldo` | Reintenta una vez un fallo pasajero (sin capacidad, error interno, conexión cortada) y, ante un modelo que ya no existe o uno que se quedó mudo, prueba otro modelo Gemini de la gama de abajo (Carbon → Neon → Helium); Helium cae primero en Hydrogen del mismo nivel. Ante una cuota agotada no cambia: la cuota es la misma para todos los Gemini |
 | `--cuota` | % real de cada ventana de Antigravity y cuándo se reinicia, lo gastado por modelo en las últimas 5 h y 7 días y, si la statusline lo guarda, tu uso de Claude Code |
 | `--revisar` | Dice si hay que actualizar la skill: modelos nuevos o sin precio, retiros anunciados, versión de agy, incidencias desde esta versión y días sin una versión nueva |
 | `--lote <carpeta>` | Corre cada subcarpeta que tenga `encargo.md`, hasta 5 a la vez (`--paralelo`), y devuelve una tabla |
@@ -168,7 +169,7 @@ Códigos de salida: `0` ok; `2` incompleto (acción denegada o respuesta vacía)
 
 **Las tareas largas no se cortan por tiempo.** Cada 30 s, el script mira la transcripción que agy escribe en vivo, sin gastar tokens y sin interrumpirlo. Solo lo corta si no da ningún paso nuevo en todo el plazo, que empieza según el modelo (de 15 min con `rapido-low` a 45 con `potente` o `xhigh`) y crece hasta 3 veces el silencio más largo visto en esa corrida. Si lo corta, conserva la conversación para rescatarla. Mientras tanto, `--estado <carpeta>` dice qué lleva hecho y hace cuánto fue su último paso. No puede decir cuánto falta: una llamada en curso no recibe mensajes, así que al modelo no se le puede preguntar.
 
-El script lee además el log que agy deja por cada ejecución en `~/.gemini/antigravity-cli/log/`, porque ahí quedan los reintentos internos que no salen en su salida: así distingue un modelo que se quedó mudo de un simple tiempo agotado. Y avisa si agy dejó archivos en su carpeta `brain/` (imágenes, planes) en lugar del proyecto.
+El script lee además el log que agy deja por cada ejecución en `~/.gemini/antigravity-cli/log/`, porque ahí quedan los reintentos internos que no salen en su salida: así distingue un modelo que se quedó mudo de un simple tiempo agotado. Y avisa si agy dejó archivos en su carpeta `brain/` (imágenes, planes) en lugar del proyecto. También avisa si otro encargo vivo corre en paralelo sobre el mismo proyecto y recomienda usar un solo `--lote`.
 
 La lista de `agy models` tarda unos 12 s, así que el script la guarda unas horas en la carpeta temporal y la refresca si agy rechaza un modelo (o con `--refrescar-modelos`).
 
