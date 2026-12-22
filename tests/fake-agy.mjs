@@ -120,6 +120,12 @@ switch (escenario) {
     salir(exito('Listo.\n'));
     break;
   }
+  case 'otro_worktree': {
+    // Mientras agy trabaja, otro encargo crea su worktree en el mismo repo (gym-coach-bot, 18–19/12): no es de agy.
+    spawnSync('git', ['worktree', 'add', '-q', '--detach', process.env.FAKE_AGY_OTRO, 'HEAD'], { cwd: process.cwd(), encoding: 'utf8' });
+    salir(exito('Listo.\n'));
+    break;
+  }
   case 'edita':
     writeFileSync(join(process.cwd(), 'nuevo.txt'), 'creado por agy falso\n');
     salir(exito('Creé nuevo.txt.\n'));
