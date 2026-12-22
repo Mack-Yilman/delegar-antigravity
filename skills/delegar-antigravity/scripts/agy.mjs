@@ -2880,9 +2880,9 @@ async function principal() {
   const generados = generadosEnBrain(idConversacion, final.inicio);
   let parche = {};
   if (worktree && o.modo === 'edicion') parche = generarParche(worktree.worktree, carpeta);
-  else if (worktree && final.estado !== 'edito_en_lectura') {
+  else if (worktree && !['edito_en_lectura', 'git_alterado'].includes(final.estado) && !avisoGit) {
     // En lectura no hay nada que aplicar. Se borra con el registro del proyecto, nunca con el .git del worktree (agy
-    // puede reescribirlo); si agy editó, el worktree queda para revisar el diff y se quita con --limpiar.
+    // puede reescribirlo); si agy editó o tocó git, el worktree queda como evidencia y se quita con --limpiar.
     rmSync(worktree.worktree, { recursive: true, force: true, maxRetries: 3 });
     const { GIT_WORK_TREE, ...entorno } = process.env;
     spawnSync('git', ['worktree', 'prune'], { windowsHide: true, env: { ...entorno, GIT_DIR: dirname(dirname(worktree.admin)) } });

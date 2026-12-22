@@ -31,7 +31,7 @@ La tabla sirve para decidir por tu cuenta. **Si el usuario pide delegar** («del
 
 ## ¿Quién hace qué?
 
-Si la tarea encaja en las filas de arriba, delega sin preguntar y avisa en una línea («Delego a Hydrogen el borrador del README; yo reviso»). Cuánto delegas depende del margen que te quede a ti y a agy. **Antes de repartir una tarea que no sea trivial, corre `--cuota`** (tarda un segundo y no gasta tokens), y otra vez cada tanto en un trabajo largo: mide el contexto de tu sesión (lo lee de la transcripción de Claude Code) y sugiere un modo. Tú no sabes cuánto contexto llevas sin medirlo.
+Si la tarea encaja en las filas de arriba, delega sin preguntar y avisa en una línea («Delego a Helium el borrador del README; yo reviso»). Cuánto delegas depende del margen que te quede a ti y a agy. **Antes de repartir una tarea que no sea trivial, corre `--cuota`** (tarda un segundo y no gasta tokens), y otra vez cada tanto en un trabajo largo: mide el contexto de tu sesión (lo lee de la transcripción de Claude Code) y sugiere un modo. Tú no sabes cuánto contexto llevas sin medirlo.
 
 | Modo | Cuándo | Tú | agy |
 |---|---|---|---|
@@ -53,7 +53,7 @@ Si la tarea encaja en las filas de arriba, delega sin preguntar y avisa en una l
 
 **Datos sensibles, aunque el usuario pida usar agy.** agy puede leer **cualquier** archivo de su espacio de trabajo (la carpeta `--cwd` y cada `--add-dir`), aunque el encargo se lo prohíba. Antes de ejecutar, mira qué hay ahí, no solo los archivos del encargo. Si hay datos de pacientes o datos personales (nombres con DNI, diagnósticos, historias clínicas), no ejecutes todavía: dile qué datos son, que saldrán a los servidores de Google, y pregunta si quiere enviarlos igual, anonimizarlos antes o que lo hagas tú. Que el usuario diga «usa agy» no basta: quizá no sabe qué contiene el archivo. Tampoco decidas por tu cuenta que los datos son ficticios o de prueba: pregúntalo.
 
-Con secretos (`.env`, `.dev.vars`, claves, credenciales), el script se detiene solo con el estado `secretos` y la lista. Pregunta al usuario; pasa `--permitir-secretos` solo si dice que sí para esa tarea. Si no, delega desde una carpeta sin esos archivos (por ejemplo, copia ahí solo lo que agy debe leer) o hazlo tú.
+Con secretos (`.env`, `.dev.vars`, claves, credenciales), el script se detiene solo con el estado `secretos` y la lista. Pregunta al usuario; pasa `--permitir-secretos` solo si dice que sí para esa tarea. Si los secretos no están versionados (lo normal con `.env`), no hace falta preguntar: usa `--worktree`, también para leer o revisar (`--modo lectura --worktree`); agy trabaja en una copia de HEAD sin ellos. Si no, delega desde una carpeta sin esos archivos (por ejemplo, copia ahí solo lo que agy debe leer) o hazlo tú.
 
 ## Elegir modelo
 
@@ -65,22 +65,23 @@ Antigravity cambia los modelos sin aviso: un día desaparece Gemini Pro y otro l
 
 | Si la tarea es… | Alias | Gama |
 |---|---|---|
-| Mecánica y corta: extraer, listar, formatear | `rapido-low` | Hydrogen Low |
-| Editar, correr pruebas, resumir, renombrar con criterio (la mayoría) | `medio-medium` (por defecto) | Hydrogen Medium |
-| Revisión de criterio de un diff o un plan, depuración de varios pasos | `medio-high` | Hydrogen High |
+| Mecánica y corta: extraer, listar, formatear | `rapido-low` | Helium Low |
+| Editar, correr pruebas, resumir, renombrar con criterio (la mayoría) | `medio-medium` (por defecto) | Helium Medium |
+| Revisión de criterio de un diff o un plan, depuración de varios pasos | `medio-high` | Helium High |
 | Compleja pero acotada: un error sutil en pocos archivos, una decisión de diseño | `potente-medium` | Neon |
 | Difícil: arquitectura, auditoría, revisión profunda de un diff grande | `potente-high` | Neon |
-| Larga y de varios pasos con terminal: construir algo con sus pruebas, una migración | `orquestador` | Neon planifica, Hydrogen ejecuta |
+| Larga y de varios pasos con terminal: construir algo con sus pruebas, una migración | `orquestador` | Neon planifica, Helium ejecuta |
 | La más difícil y larga, o algo que `potente-high` ya no resolvió | `maximo-medium` o `maximo-high` | Carbon |
-| Lo anterior, larga y con terminal | `orquestador-maximo` | Carbon planifica, Hydrogen ejecuta |
+| Lo anterior, larga y con terminal | `orquestador-maximo` | Carbon planifica, Helium ejecuta |
 | El usuario pide un modelo Claude dentro de agy, o Gemini falló dos veces | `sonnet-low` o `sonnet-medium`, y avisa: van en otra cuota, más limitada | — |
 | Solo si el usuario lo pide | `opus` | — |
 
-- **Precio de hoy:** `--modelos` muestra, por familia, la gama, el precio por millón de tokens, cuántas veces cuesta frente a Hydrogen, lo que dice Google de cada modelo y las fechas de retiro y cambio de precio de los próximos 30 días. Míralo antes de elegir entre dos gamas: los precios cambian con la fecha (Carbon dobla el suyo el 1 de diciembre de 2026) y la skill no los fija en este texto.
+- **Precio de hoy:** `--modelos` muestra, por familia, la gama, el precio por millón de tokens, cuántas veces cuesta frente al modelo por defecto (Helium), lo que dice Google de cada modelo y las fechas de retiro y cambio de precio de los próximos 30 días. Míralo antes de elegir entre dos gamas: los precios cambian con la fecha (Carbon dobla el suyo el 1 de diciembre de 2026) y la skill no los fija en este texto.
 - **Carbon (`maximo-*`):** el más capaz y el que más cuota gasta: en una misma revisión gastó 6 veces lo de Hydrogen High y 2,3 veces lo de Neon High, y los cuatro modelos encontraron los mismos errores. Úsalo por tu cuenta solo si la tarea es larga y difícil de verdad, o si Neon High ya falló en ella; nunca para lo mecánico ni como primera opción. El script nunca lo elige por defecto ni como respaldo.
-- **Orchestrator (`orquestador`, `orquestador-maximo`):** rinde en tareas largas con terminal, porque deja lo rutinario a Hydrogen; en una lectura o una revisión de una sola pasada no aporta. Tiene un esfuerzo fijo: no lleva nivel.
+- **Orchestrator (`orquestador`, `orquestador-maximo`):** rinde en tareas largas con terminal, porque deja lo rutinario a Helium; en una lectura o una revisión de una sola pasada no aporta. Tiene un esfuerzo fijo: no lleva nivel.
 - **`xhigh` y `max`, solo si el usuario los pide** (`medio-xhigh`, `potente-xhigh`). Son los niveles más caros y una tarea puede gastar en un rato la cuota de una cuenta Pro. Un alias sin nivel nunca los elige, ni el respaldo sube a ellos.
-- Los alias de familia también valen (`hydrogen-high`, `neon-high`, `carbon-high`), igual que un nombre exacto de la lista. Los de familias que se retiran (`flash-*`, `argon-*`, `pro-*`) pasan a su gama con el mismo nivel y el resumen lo dice. Pasa siempre `--modelo`: sin él, el script usa `medio-medium`, nunca el modelo por defecto de agy (que puede ser un modelo Claude).
+- **Helium y Hydrogen:** Helium (desde el 18/12/2026) es la gama media y la rápida: cuesta lo mismo que Hydrogen y usa menos tokens de salida. Hydrogen sigue disponible y, con `--respaldo`, es lo primero que se prueba si Helium falla; cuando Google anuncie su retiro, el script lo deja solo.
+- Los alias de familia también valen (`helium-high`, `hydrogen-high`, `neon-high`, `carbon-high`), igual que un nombre exacto de la lista. Los de familias que se retiran (`flash-*`, `argon-*`, `pro-*`) pasan a su gama con el mismo nivel y el resumen lo dice. Pasa siempre `--modelo`: sin él, el script usa `medio-medium`, nunca el modelo por defecto de agy (que puede ser un modelo Claude).
 
 ```bash
 node <carpeta de esta skill>/scripts/agy.mjs --modelos
@@ -186,7 +187,7 @@ node <carpeta de esta skill>/scripts/agy.mjs --encargo <carpeta>/encargo.md --cw
 - `--respaldo` reintenta una vez un fallo pasajero de la plataforma y cambia a otro modelo Gemini si el modelo ya no existe o si se quedó mudo. Ante un error de cuota no cambia: la cuota es la misma para todos los Gemini. Úsalo salvo que el usuario haya pedido un modelo concreto.
 - `--sin-avance <s>` y `--timeout <s>`: normalmente no los pongas (ver «Tareas largas»).
 - `--esfuerzo low|medium|high|xhigh|max` reemplaza el nivel que trae el nombre del modelo (`xhigh` y `max`, solo si el usuario los pide).
-- `--worktree` (con `--modo edicion` y un proyecto con git): agy trabaja en un git worktree de HEAD dentro de la carpeta del encargo, no en el proyecto. Ver «Modo implementador».
+- `--worktree` (con un proyecto con git): agy trabaja en un git worktree de HEAD dentro de la carpeta del encargo, no en el proyecto. En edición, ver «Modo implementador». En lectura o plan sirve para que agy no vea los secretos sin versionar: no hay parche y el worktree se quita al terminar (si agy editó igual, queda para revisarlo con `--limpiar`).
 - `--esquema <archivo.json>` pide una respuesta estructurada (un nombre relativo se busca en la carpeta del encargo): el JSON queda en `respuesta.json`, aunque agy lo haya escrito dentro del texto. Si no trae un JSON válido o le faltan las claves `required` del esquema, el estado es `incompleto`. Para un entregable largo, pide mejor en `--modo edicion` que escriba `resultado.json` en la carpeta del encargo: con `--esquema`, Hydrogen devolvió a veces una autoevaluación del encargo en lugar de los textos.
 - `--add-dir <carpeta>` da acceso a otra carpeta y `--seco` muestra el comando sin ejecutarlo.
 
@@ -225,7 +226,7 @@ node <carpeta de esta skill>/scripts/agy.mjs --encargo <carpeta>/encargo.md --cw
 - El resumen trae `parche` (`cambios.patch`: archivos, líneas sumadas y quitadas). Revísalo, aplícalo en el proyecto con `git apply --3way <parche>`, corre las pruebas y luego quita el worktree con `--limpiar <carpeta>` (el parche se queda).
 - Para corregir, continúa con `--conversacion <id> --worktree` en la misma carpeta: reutiliza el worktree, y el parche nuevo trae todo lo hecho contra HEAD.
 - agy trabaja sobre HEAD: si el resumen avisa de cambios sin confirmar, no los vio. Aplica con `--3way` y revisa los conflictos.
-- En un lote con un `--cwd` común, `--worktree` da a cada encargo su propio worktree: varios encargos pueden tocar el mismo archivo sin pisarse, y tú aplicas los parches uno tras otro.
+- En un lote con un `--cwd` común, `--worktree` da a cada encargo su propio worktree: varios encargos pueden tocar el mismo archivo sin pisarse, y tú aplicas los parches uno tras otro. Varios encargos sobre el mismo repo van en un solo `--lote`, no en llamadas sueltas a la vez: el resumen avisa si otro encargo corre sobre el mismo proyecto.
 
 **Para saber qué tocó agy,** el script compara los archivos antes y después. Con git, mira los archivos con cambios y los ignorados (como `CLAUDE.md` o `.env`). Sin git, compara las fechas de modificación de todo el árbol, y entonces también ve lo que cambie otro proceso, tú incluido. También vigila la carpeta del encargo y las de `--add-dir`, salvo `encargo.md` y `correccion.md`, que escribes tú. Por eso, delega en un proyecto con git, y no edites tú los archivos del proyecto mientras agy trabaja.
 
@@ -239,7 +240,7 @@ El script imprime solo un resumen:
 
 ```text
 estado: ok
-modelo: gemini-4-hydrogen-medium (pedido: medio-medium)
+modelo: gemini-helium-medium (pedido: medio-medium)
 tiempo: 24 s de reloj (agy: 21 s activos) · tokens de agy: 76835
 Gemini Models: 5 h 14.2 % (+1.2 %), reinicia 18:20 · semana 3.1 % (+0.30 %), reinicia 30/11 18:13 · costo ≈ USD 0.12
 conversación: 6e61969b-3aa6-4bc7-bd0f-b69fe586fc36
@@ -267,7 +268,7 @@ El tiempo de reloj es el que esperó el usuario; los segundos activos de agy sol
 | `modelo_mudo` | El modelo no devolvió nada y agy registró el silencio. **No rescates** (el rescate cae en la misma llamada muda): repite con `--respaldo`, que pasa a la gama de abajo, o con otro alias, y acota el encargo. Si ya venía de `--respaldo`, toda la cadena falló: hazla tú o divídela |
 | `transitorio` | Un fallo pasajero de la plataforma (sin capacidad, error interno, conexión cortada). `--respaldo` ya reintentó y cambió de modelo; sin él, espera un minuto y repite con `--respaldo` |
 | `modelo_invalido` | El modelo no existe hoy: elige otro de `disponibles` o usa un alias |
-| `secretos` | El espacio de trabajo tiene secretos: pregunta al usuario antes de usar `--permitir-secretos` |
+| `secretos` | El espacio de trabajo tiene secretos: si no están versionados, repite con `--worktree`; si no, pregunta al usuario antes de usar `--permitir-secretos` |
 | `auth` | Pide al usuario que abra `agy` una vez para iniciar sesión |
 | `sin_agy` | agy no está instalado; díselo al usuario y haz la tarea tú |
 | `error` o `json_invalido` | Lee `detalle` y `agy-errores.txt` en la carpeta del encargo |
@@ -281,7 +282,7 @@ Si el resultado está cerca pero tiene fallos, no lo rehagas tú: escribe `corre
 En pocas líneas: qué delegaste, con qué modelo, cuánto tardó, el resultado y qué verificaste tú. Por ejemplo:
 
 ```text
-Delegué a Antigravity (gemini-4-hydrogen-medium, 48 s, 0,4 % de la ventana de 5 h)
+Delegué a Antigravity (gemini-helium-medium, 48 s, 0,4 % de la ventana de 5 h)
 el renombrado en 14 archivos.
 Verifiqué el diff (14 archivos, solo renombres) y las pruebas pasan.
 ```
@@ -354,7 +355,7 @@ Una revisión de un diff grande o de un proyecto entero es lo que más tarda y m
 
 - Usa `--respaldo`, ejecútala en segundo plano y pide en el entregable como máximo 6 hallazgos, priorizados y en formato corto: con 10, la respuesta pasó el límite de salida. Flash también lo pasa si escribe su razonamiento en la respuesta: el script ya le pide que no lo haga, pero un diff más corto es lo que más ayuda.
 - Lista solo los archivos que importan; para un diff, guarda el diff en un archivo de la carpeta del encargo y pásale ese archivo.
-- Si el repositorio tiene `CLAUDE.md`, secretos o documentos que agy no debe ver, trabaja sobre una copia: `git archive HEAD` de los archivos que importan, desempaquetada en la carpeta del encargo, más el diff. Usa esa carpeta como `--cwd`.
+- Si el repositorio tiene `CLAUDE.md`, secretos o documentos que agy no debe ver y no están versionados, usa `--worktree` (también en lectura). Si están versionados, trabaja sobre una copia: `git archive HEAD` de los archivos que importan, desempaquetada en la carpeta del encargo, más el diff. Usa esa carpeta como `--cwd`.
 - Para una segunda opinión de criterio, `medio-high` (rinde bien y gasta menos) o `potente-high` si el diff es grande o delicado; para una revisión mecánica (erratas, consistencia), `medio-medium`.
 - **Dale el estado actual del código, no solo el diff,** y **verifica cada hallazgo antes de aplicarlo:** en dos revisiones reales, entre 1 de cada 5 y 6 de cada 6 eran falsos u obsoletos. Lee el código señalado y, si el hallazgo depende de una API externa, confírmalo en su documentación. Descarta los falsos y dile al usuario cuántos hubo.
 - **Recalibra la gravedad:** los modelos rápidos tienden a inflarla y marcan una errata o un detalle de estilo como crítico. Asigna tú el nivel antes de informar.

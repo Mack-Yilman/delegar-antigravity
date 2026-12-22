@@ -1,6 +1,6 @@
 # Modelos de agy: gamas, precios, cuota, respaldo y fallos
 
-Antigravity cambia los modelos sin aviso, también los de Claude y GPT: el 12/10 desapareció Gemini Pro, hacia el 20/10 llegó Gemini 4 Argon y el 24/11 llegó Carbon al plan Pro mientras Flash y Argon anunciaban su retiro. El script no fija versiones ni familias: lee `agy models` (unos 12 s, sin gastar tokens), guarda la lista unas horas y resuelve cada alias a la versión más alta disponible. Consulta la lista vigente, con precios y retiros, con `agy.mjs --modelos`.
+Antigravity cambia los modelos sin aviso, también los de Claude y GPT: el 12/10 desapareció Gemini Pro, hacia el 20/10 llegó Gemini 4 Argon, el 24/11 llegó Carbon al plan Pro mientras Flash, Argon y GPT-OSS anunciaban su retiro y el 18/12 llegó Gemini Helium como sucesor de Hydrogen. El script no fija versiones ni familias: lee `agy models` (unos 12 s, sin gastar tokens), guarda la lista unas horas y resuelve cada alias a la versión más alta disponible. Consulta la lista vigente, con precios y retiros, con `agy.mjs --modelos`.
 
 ## La cuota: una sola para todos los Gemini, gastada por costo
 
@@ -8,14 +8,14 @@ Desde el 24/11/2026, `RetrieveUserQuotaSummary` (el servicio que usa `/usage` de
 
 | Grupo | Modelos | Ventanas |
 |---|---|---|
-| Gemini Models | Neon, Carbon, Argon, Hydrogen, los tres Orchestrator y 3.8 Flash | 5 h y semanal |
-| Claude and GPT models | Claude Opus 5.5, Claude Sonnet 5.5 y GPT-OSS 120B | 5 h y semanal |
+| Gemini Models | Neon, Carbon, Helium, Hydrogen y los dos Orchestrator (antes también Argon, su Orchestrator y 3.8 Flash) | 5 h y semanal |
+| Claude and GPT models | Claude Opus 5.5 y Claude Sonnet 5.5 (antes también GPT-OSS 120B) | 5 h y semanal |
 
 El texto de Google: *«Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand… while your weekly limit is tied directly to your individual tier.»*
 
 Consecuencias:
 
-- **El precio por token es una guía del gasto de cuota, no la medida exacta:** en la calibración del 24/11, Hydrogen, Neon y el Orchestrator gastaron cuota en proporción parecida a su costo, pero Carbon gastó más del doble de lo que su precio de API predice. El % real que da el resumen es lo que vale. El modelo correcto es el más barato por tarea que la haga bien: Google mismo dice de Flash «Use Hydrogen for better quality with lower quota usage», aunque Flash cueste la mitad por token, porque Hydrogen termina con muchos menos tokens.
+- **El precio por token es una guía del gasto de cuota, no la medida exacta:** en la calibración del 24/11 (con Hydrogen, antes de llegar Helium), Hydrogen, Neon y el Orchestrator gastaron cuota en proporción parecida a su costo, pero Carbon gastó más del doble de lo que su precio de API predice. El % real que da el resumen es lo que vale. El modelo correcto es el más barato por tarea que la haga bien: Google mismo decía de Flash «Use Hydrogen for better quality with lower quota usage», aunque Flash costara la mitad por token, porque terminaba con muchos menos tokens; Helium mantiene el precio de Hydrogen y reduce en más de un 40 % los tokens de salida.
 - **Ante una cuota agotada no sirve cambiar de Gemini:** el script ya no lo hace. Hasta el 18/11, Argon tenía una cuota propia; ya no.
 - **Proporción medida:** una tarea gastó 0,71 % de la ventana de 5 h y 0,18 % de la semanal. La semana alcanza para unas 4 ventanas de 5 h llenas.
 - La ventana de 5 h empieza con el primer uso y se reinicia 5 h después; la semanal, en la fecha que dé `--cuota`.
@@ -28,64 +28,73 @@ Cada familia Gemini cae en una gama según su nombre, así que una familia nueva
 
 | Gama | Familias | Para qué |
 |---|---|---|
-| `rapido` | Hydrogen (y cualquier Flash, `lite` o `nano` que no se esté retirando) | Lo mecánico y corto |
-| `medio` | Hydrogen | El trabajo de agente cotidiano: editar, correr pruebas y comandos, revisiones de criterio. Es el modelo por defecto (`medio-medium`) |
+| `rapido` | Helium y Hydrogen (y cualquier Flash, `lite` o `nano` que no se esté retirando) | Lo mecánico y corto |
+| `medio` | Helium y Hydrogen | El trabajo de agente cotidiano: editar, correr pruebas y comandos, revisiones de criterio. Es el modelo por defecto (`medio-medium`, hoy Helium Medium) |
 | `potente` | Las que no son de otra gama (hoy Neon; antes, Argon y Pro) | Lo complejo |
 | `maximo` | Carbon | Lo más difícil y largo. Solo por su alias: nunca por defecto ni como respaldo |
 
-**Niveles:** `low`, `medium` y `high` en todas; `xhigh` (el «Extra» de Antigravity) en Hydrogen y Neon; agy 1.5.16 acepta además `--effort max`. Un alias sin nivel prefiere `medium` y **nunca** elige `xhigh` ni `max`, y el respaldo nunca sube a ellos: se usan solo si el usuario los pide (decisión de Mack, 2026-11-24).
+**Niveles:** `low`, `medium` y `high` en todas; `xhigh` (el «Extra» de Antigravity) en Helium, Hydrogen y Neon; agy 1.5.16 acepta además `--effort max`. Un alias sin nivel prefiere `medium` y **nunca** elige `xhigh` ni `max`, y el respaldo nunca sube a ellos: se usan solo si el usuario los pide (decisión de Mack, 2026-11-24).
 
-**Dentro de una gama** gana una familia que no se esté retirando, luego la versión más alta y, con la misma versión, Neon. Una familia que se retira se elige solo si no hay otra.
+**Dentro de una gama** gana una familia que no se esté retirando, luego la versión más alta (un nombre sin número de versión, como `gemini-helium-high`, cuenta como el más nuevo de su gama) y, con la misma versión, Neon. Una familia que se retira se elige solo si no hay otra.
 
-**Orchestrator:** `gemini-pro-orchestrator-neon` (alias `orquestador`) y `gemini-pro-orchestrator` (Carbon, alias `orquestador-maximo`; el de Argon se retira). El modelo grande planifica y deja los pasos rutinarios a Hydrogen: según Google, la misma calidad con menos tokens. Tiene un esfuerzo fijo, sin nivel. Rinde en tareas largas con terminal; en una lectura de una sola pasada no aporta. Probado en modo headless el 24/11 (ver «Tiempos y consumo medidos»).
+**Orchestrator:** `gemini-pro-orchestrator-neon` (alias `orquestador`) y `gemini-pro-orchestrator` (Carbon, alias `orquestador-maximo`; el de Argon se retiró). El modelo grande planifica y deja los pasos rutinarios a Helium (o a Hydrogen si Helium no está): según Google, la misma calidad con menos tokens. Tiene un esfuerzo fijo, sin nivel. Rinde en tareas largas con terminal; en una lectura de una sola pasada no aporta. Probado en modo headless el 24/11 (ver «Tiempos y consumo medidos»).
 
-## Precios (API de Gemini, tier estándar, leídos el 24/11/2026)
+## Precios (API de Gemini, tier estándar, leídos el 21/12/2026)
 
-La tabla `PRECIOS` del script es la única fuente: el costo de cada delegación y el «× Hydrogen» de `--modelos` se calculan con el precio del día. Un cambio de precio es una línea nueva en `PRECIOS` y otra aquí.
+La tabla `PRECIOS` del script es la única fuente: el costo de cada delegación y el «× Helium» de `--modelos` se calculan con el precio del día. Un cambio de precio es una línea nueva en `PRECIOS` y otra aquí.
 
 | Modelo | Entrada / salida por millón (USD) | Caché | Lo que dice Google | Evidencia publicada |
 |---|---|---|---|---|
-| Hydrogen | 1,5 / 7,5 | 0,075 | «For speed and efficiency in execution tasks» | 57 % en Terminal-Bench 4.1; 51 en el índice de Artificial Analysis (54 en xhigh) |
+| Helium | 1,5 / 7,5 | 0,075 | «For speed and efficiency in execution tasks» (lanzado el 18/12/2026) | Blog de Antigravity: iguala la máxima puntuación de inteligencia de Hydrogen en High usando más de un 40 % menos de tokens de salida |
+| Hydrogen | 1,5 / 7,5 | 0,075 | «The precursor to Helium for speed and efficiency» | 57 % en Terminal-Bench 4.1; 51 en el índice de Artificial Analysis (54 en xhigh) |
 | Neon | 3 / 15 | 0,15 | «For most deep reasoning and complex problems» | 61 en el índice (xhigh); en High, 32 % menos por tarea que Carbon |
 | Carbon | 2 / 10 hasta el 30/11/2026; 4 / 20 desde el 01/12/2026 | 0,10; 0,20 | «For your hardest, long-horizon tasks» | 60 en el índice (High) |
-| Argon | 2 / 10 hasta el 30/11/2026; 4 / 20 desde el 01/12/2026 | 0,10; 0,20 | «The original Gemini 4 model… Leaving on Nov 30» | 50 en el índice |
-| 3.8 Flash | 0,75 / 3,75 hasta el 31/12/2026; 1,5 / 7,5 después | 0,075 | «Use Hydrogen for better quality with lower quota usage. Leaving on Nov 30» | 18 % en Terminal-Bench 4.1 |
+| Argon | 2 / 10 hasta el 30/11/2026; 4 / 20 desde el 01/12/2026 | 0,10; 0,20 | Apagado el 15/12/2026 (sus pedidos pasan a Carbon); en agy desapareció el 30/11 | 50 en el índice |
+| 3.8 Flash | 0,75 / 3,75 hasta el 31/12/2026; 1,5 / 7,5 después | 0,075 | Retirado el 30/11/2026 («Use Hydrogen for better quality with lower quota usage. Leaving on Nov 30») | 18 % en Terminal-Bench 4.1 |
 
-El razonamiento (`thinking_tokens`) se cobra como salida. El Orchestrator se cuenta al precio de quien planifica: es una cota superior, porque parte del trabajo va a Hydrogen.
+El razonamiento (`thinking_tokens`) se cobra como salida. El Orchestrator se cuenta al precio de quien planifica: es una cota superior, porque parte del trabajo va a Helium (o a Hydrogen si no está).
+
+**Caché y corrección del costo (0.10.0):**
+
+- Desde el 12/01/2027, escribir en la caché cuesta 1,25× la entrada en todos los Gemini 4. `agy` no informa la escritura en caché en su `usage`, así que el costo estimado no la incluye.
+- `agy` informa `cache_read_tokens` aparte de `input_tokens` (`total_tokens` = entrada + salida). Antes de la 0.10.0, el script restaba la caché de la entrada y subestimaba el costo.
 
 ## Retiros
 
 | Modelo | Fecha | Reemplazo |
 |---|---|---|
-| Gemini 3.8 Flash | 30/11/2026 | Hydrogen (`rapido-*`, `flash-*`) |
-| Gemini 4 Argon y Orchestrator (Argon) | 30/11/2026 | Neon (`potente-*`, `argon-*`) |
+| Gemini 3.8 Flash | 30/11/2026 | Helium (`rapido-*`, `flash-*`; antes Hydrogen) |
+| Gemini 4 Argon y Orchestrator (Argon) | 15/12/2026 (en agy desapareció el 30/11) | En la API sus pedidos pasan a Carbon; en la skill, Neon (`potente-*`, `argon-*`) |
 | GPT-OSS 120B | 30/11/2026 | ninguno |
+| Gemini 4 Hydrogen | Sin fecha anunciada | Helium (ya es el primero de `rapido-*` y `medio-*`) |
 
-Desde la fecha, el script los quita de la lista aunque `agy models` aún los muestre. Antes, ninguna gama los elige si hay otra familia, y valen solo por su nombre exacto (decisión de Mack, 2026-11-24: Flash y Argon dejan de usarse desde ese día). Los retiros que Google anuncie después se leen de las etiquetas de Antigravity («Leaving on <fecha>») y se suman solos; `--revisar` avisa para agregarlos a `RETIROS`.
+Tampoco hay fecha de retiro anunciada para Helium, Neon ni Carbon; Antigravity mantiene disponible Hydrogen en todos los planes.
+
+Desde la fecha, el script los quita de la lista aunque `agy models` aún los muestre. Antes, ninguna gama los elige si hay otra familia, y valen solo por su nombre exacto (decisión de Mack, 2026-11-24: Flash y Argon dejan de usarse desde ese día). Los retiros que Google anuncie después (por ejemplo, cuando anuncie el de Hydrogen) los detecta el hub de Antigravity en las etiquetas («Leaving on <fecha>») y se suman solos, dejando ese modelo fuera de la cadena; `--revisar` avisa para agregarlos a `RETIROS`.
 
 ## Alias
 
 - **De gama** (recomendados): `rapido-low`, `rapido-medium`, `rapido-high`, `medio-low`, `medio-medium` (por defecto), `medio-high`, `potente-low`, `potente-medium`, `potente-high`, `maximo-low`, `maximo-medium` y `maximo-high`; con xhigh, `medio-xhigh` y `potente-xhigh`.
 - **Orchestrator:** `orquestador` y `orquestador-maximo`.
-- **De familia:** `hydrogen-high`, `neon-high`, `carbon-high`, etc. Si una familia Gemini desaparece o se retira, su alias pasa a su gama con el mismo nivel: `argon-high` se resuelve a Neon High y `flash-low` a Hydrogen Low, y el resumen lo dice. Una gama sin modelos baja: `maximo-*` a `potente-*` del mismo nivel, `potente-*` a `medio-*` y, sin gama media, a `rapido-high`.
-- **Otros:** `sonnet-low`, `sonnet-medium`, `opus-medium` y `gpt-oss` (hasta el 30/11). Sin nivel (`opus`), prefiere `medium`.
-- **Un nombre exacto** de la lista (`gemini-4-neon-high`, `gemini-pro-orchestrator-neon`) también vale.
+- **De familia:** `helium-high`, `hydrogen-high`, `neon-high`, `carbon-high`, etc. Si una familia Gemini desaparece o se retira, su alias pasa a su gama con el mismo nivel: `argon-high` se resuelve a Neon High y `flash-low` a Helium Low, y el resumen lo dice. `hydrogen-*` sigue disponible como alias directo y como respaldo de Helium. Una gama sin modelos baja: `maximo-*` a `potente-*` del mismo nivel, `potente-*` a `medio-*` y, sin gama media, a `rapido-high`.
+- **Otros:** `sonnet-low`, `sonnet-medium` y `opus-medium` (GPT-OSS se retiró el 30/11). Sin nivel (`opus`), prefiere `medium`.
+- **Un nombre exacto** de la lista (`gemini-helium-high`, `gemini-4-neon-high`, `gemini-pro-orchestrator-neon`) también vale.
 
 | Si la tarea es… | Alias | Por qué |
 |---|---|---|
 | Mecánica y determinista: contar, comparar, renombrar con un patrón | ninguno: un script | No gasta cuota y no se equivoca |
-| Mecánica y corta: extraer, listar, formatear | `rapido-low` | Hydrogen Low, el más barato |
-| Editar código, correr pruebas, resumir, renombrar con criterio | `medio-medium` | El equilibrio por defecto |
-| Revisión de criterio de un diff o un plan, depuración de varios pasos | `medio-high` | Rindió como Argon High (gym-coach-bot, 13/11) en 3–5 min |
+| Mecánica y corta: extraer, listar, formatear | `rapido-low` | Helium Low, el más barato y rápido |
+| Editar código, correr pruebas, resumir, renombrar con criterio | `medio-medium` | Helium Medium, el equilibrio por defecto |
+| Revisión de criterio de un diff o un plan, depuración de varios pasos | `medio-high` | Helium High (en la etapa previa con Hydrogen High rindió como Argon High en gym-coach-bot, 13/11, en 3–5 min) |
 | Compleja con alcance acotado: un error sutil en pocos archivos, una decisión de diseño | `potente-medium` | Razonamiento fuerte, el doble de costo por token |
 | Difícil: arquitectura, auditoría, revisión profunda de un diff grande | `potente-high` | El mejor razonamiento de uso normal; 5 a 20 min |
-| Larga con terminal: construir algo con sus pruebas, una migración | `orquestador` | Neon piensa y Hydrogen ejecuta lo rutinario |
+| Larga con terminal: construir algo con sus pruebas, una migración | `orquestador` | Neon piensa y Helium ejecuta lo rutinario (Hydrogen si no está) |
 | La más difícil y larga, o lo que `potente-high` no resolvió | `maximo-high` | Carbon: desde el 1/12, el más caro |
 | El usuario pide xhigh | `medio-xhigh` o `potente-xhigh` | Nunca por cuenta propia |
 | El usuario pide un modelo Claude, o Gemini falló dos veces | `sonnet-low` o `sonnet-medium` | Otra cuota, más limitada: avisa |
 | Solo si el usuario lo pide | `opus` | — |
 
-`--esfuerzo` no se combina con un nivel en el nombre: agy responde «--model gemini-3.8-flash-low conflicts with --effort=high». El script pasa entonces el nombre base (`gemini-4-hydrogen`) con `--effort`, que sí funciona. Casi nunca hace falta: elegir el alias con su nivel es lo mismo.
+`--esfuerzo` no se combina con un nivel en el nombre: agy responde «--model gemini-3.8-flash-low conflicts with --effort=high». El script pasa entonces el nombre base (`gemini-helium` o `gemini-4-hydrogen`) con `--effort`, que sí funciona. Casi nunca hace falta: elegir el alias con su nivel es lo mismo.
 
 ## Regular el esfuerzo
 
@@ -97,7 +106,7 @@ Desde la fecha, el script los quita de la lista aunque `agy models` aún los mue
 
 ## Respaldo ante modelo inexistente, modelo mudo o fallo transitorio
 
-Con `--respaldo`, el script prueba primero las versiones anteriores del mismo modelo que estén en la lista y luego, en orden, el mejor modelo de cada gama y nivel vecinos. Nunca cae en un modelo Claude ni GPT, nunca sube a Carbon y **nunca cambia de modelo ante un error de cuota** (la cuota es la misma para todos los Gemini). Ante un fallo transitorio, antes reintenta el mismo modelo una vez, tras 60 s.
+Con `--respaldo`, el script prueba primero las versiones anteriores del mismo modelo que estén en la lista (en Helium, eso incluye Hydrogen del mismo nivel) y luego, en orden, el mejor modelo de cada gama y nivel vecinos. Nunca cae en un modelo Claude ni GPT, nunca sube a Carbon y **nunca cambia de modelo ante un error de cuota** (la cuota es la misma para todos los Gemini). Ante un fallo transitorio, antes reintenta el mismo modelo una vez, tras 60 s.
 
 | Alias pedido | Vecinos, en orden |
 |---|---|
@@ -117,7 +126,7 @@ Con `--respaldo`, el script prueba primero las versiones anteriores del mismo mo
 | `rapido-medium` | `rapido-high` → `rapido-low` |
 | `rapido-low` | `rapido-medium` |
 
-Ejemplo con la lista del 24/11: Carbon High → Neon High → Hydrogen High; Neon High → Hydrogen High. Como `rapido-*` también es Hydrogen, los vecinos repetidos se saltan. Si agy rechaza un modelo que la lista guardada aún tenía, el script refresca la lista y rehace la cadena.
+Ejemplo con la lista del 21/12: Carbon High → Neon High → Helium High; Neon High → Helium High; Helium High → Hydrogen High → Helium Medium; Hydrogen High (pedido por su nombre) → Helium High → Helium Medium. Como `rapido-*` también resuelve a Helium (y luego Hydrogen), los vecinos repetidos se saltan. Cuando Google retire Hydrogen, saldrá solo de la cadena. Si agy rechaza un modelo que la lista guardada aún tenía, el script refresca la lista y rehace la cadena.
 
 Si la cuota se agota, no sigas probando: dile al usuario cuándo se reinicia (`--cuota` o el texto «Resets in…» del error) y haz la tarea tú, o espera si él lo prefiere.
 
@@ -130,12 +139,15 @@ Si la cuota se agota, no sigas probando: dile al usuario cuándo se reinicia (`-
 | 2026-10-25 | Gemini 4 Argon (low, medium y high) y Gemini 3.8 Flash; Claude Opus y Sonnet 5.5; GPT-OSS 120B (agy 1.4.7). Argon ya estaba el 20/10 |
 | 2026-11-18 | Gemini 4 Neon y Hydrogen (low a xhigh), Argon (low a high), Orchestrator (Neon y Argon) y 3.8 Flash; Claude Opus y Sonnet 5.5; GPT-OSS 120B (agy 1.5.9). Hydrogen ya estaba el 12/11; Neon llegó el 18/11 |
 | 2026-11-24 | Lo mismo más Gemini 4 Carbon (low a high) y Orchestrator (Carbon), ya en el plan Pro; Claude Opus y Sonnet 5.5 con nivel high (agy 1.5.16). Flash, Argon y GPT-OSS con la insignia «Leaving Soon» (30/11) |
+| 2026-12-21 | Gemini 4 Neon (low a xhigh), Carbon (low a high), Gemini Helium (low a xhigh), Orchestrator (Neon y Carbon), Hydrogen (low a xhigh); Claude Opus y Sonnet 5.5 (agy 1.6.1). Sin Flash, Argon, Orchestrator (Argon) ni GPT-OSS |
 
 ## Tiempos y consumo medidos
 
 `duration_seconds` de agy es el tiempo activo del modelo, no el de reloj: el 25/10, una corrida de 20 min dio 617 s. Desde la 0.4.0, el resumen muestra los dos. Desde la 0.8.0, cada resumen trae además el % de cuota gastado y el costo estimado, y `~/.delegar-antigravity/consumo.jsonl` los acumula: esa es la fuente para ampliar esta tabla.
 
 ### Calibración del 24/11/2026: la misma revisión con cuatro modelos
+
+> Medición histórica previa a Helium (18/12/2026) y a la corrección del costo de la 0.10.0 (`cache_read_tokens` aparte de `input_tokens`). La fila rápida de esta tabla corresponde a Hydrogen High.
 
 Un diff inventado de 162 líneas con 6 errores plantados (validación debilitada, *off-by-one*, IGV antes del descuento, despacho no atómico, `sort` que muta el historial y `writeFile` sin `await`), en modo lectura, en serie y sin otro uso de agy. **Los cuatro encontraron los 6 errores y los mismos 2 errores reales que no estaban plantados**: la calidad fue igual y el costo no.
 
