@@ -1,5 +1,9 @@
 # Historial de versiones
 
+## 0.10.1 — 2026-12-28
+
+- **Sin `THOTH_SUBAGENTE`:** el script ya no marca el entorno de agy con esa variable (la agregó la 0.8.1). Solo la leía Thoth, que está archivado.
+
 ## 0.10.0 — 2026-12-21
 
 Gemini Helium por defecto y correcciones del uso real desde la 0.9.1.
